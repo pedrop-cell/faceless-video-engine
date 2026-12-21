@@ -97,6 +97,22 @@ def log(msg: str) -> None:
         f.write(line + "\n")
 
 
+def write_result(result_file: str | None, video: Path, plan: dict, url: str | None,
+                 thumb: Path | None = None) -> None:
+    """Hand the finished build to whoever launched it, before cleanup() deletes
+    the working files (the plan and the thumbnail live there)."""
+    if not result_file:
+        return
+    target = Path(result_file)
+    kept = None
+    if thumb and thumb.exists():
+        kept = target.with_name("thumb_custom.jpg")
+        shutil.copyfile(thumb, kept)
+    target.write_text(json.dumps({
+        "file": str(video), "plan": plan, "url": url,
+        "thumb": str(kept) if kept else None}), encoding="utf-8")
+
+
 def _video_ok(path: Path) -> bool:
     """ffprobe sanity check so a half-written file is never uploaded."""
     try:
@@ -182,6 +198,8 @@ def main() -> int:
     parser.add_argument("--no-upload", action="store_true")
     parser.add_argument("--topic", default=None)
     parser.add_argument("--plan-file", default=None)
+    parser.add_argument("--result-file", default=None,
+                        help="write a JSON summary of the finished build here (used by the app)")
     parser.add_argument("--recover-only", action="store_true")
     args = parser.parse_args()
 
@@ -269,6 +287,7 @@ def main() -> int:
             "file": out_file.name,
             "url": url,
         })
+        write_result(args.result_file, out_file, plan, url)
         cleanup(workdir, out_file, uploaded=url is not None, config=config)
         log("Done (temp files cleaned).")
         return 0

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canal Dark</title>
+<link rel="icon" href="/web/icon.svg">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<nav aria-label="Seções">
+  <strong class="brand"><img src="/web/icon.svg" alt="" width="28" height="28">Canal Dark</strong>
+  <button data-view="painel">Painel</button>
+  <button data-view="temas">Temas<span class="count" id="n-temas"></span></button>
+  <button data-view="videos">Vídeos<span class="count" id="n-videos"></span></button>
+  <button data-view="codigo">Código<span class="count" id="n-codigo"></span></button>
+  <button data-view="ajustes">Ajustes</button>
+  <label class="switch"><input type="checkbox" id="autopilot"><span></span>Piloto automático</label>
+</nav>
+<main id="view" tabindex="-1"></main>
+<dialog id="detail" aria-label="Detalhes do vídeo"></dialog>
+<div id="toast" role="status"></div>
+<script src="/web/app.js"></script>
+</body>
+</html>

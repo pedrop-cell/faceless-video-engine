@@ -237,6 +237,17 @@ def save_history_entry(entry: dict) -> None:
     HISTORY_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
 
+def mark_uploaded(file_name: str | None, url: str) -> None:
+    """Record the YouTube link of a video built earlier with --no-upload. Its date
+    becomes the upload date, which is what the analytics loop measures from."""
+    history = load_history()
+    for entry in history:
+        if file_name and entry.get("file") == file_name:
+            entry["url"] = url
+            entry["date"] = date.today().isoformat()
+    HISTORY_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
+
+
 def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
     history = load_history()
     recent = [h["topic"] for h in history[-60:]]

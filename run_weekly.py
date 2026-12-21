@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from run_daily import OUT_DIR, cleanup, engage, log, recover_orphans  # noqa: E402
+from run_daily import OUT_DIR, cleanup, engage, log, recover_orphans, write_result  # noqa: E402
 from src import assemble, captions, longform_gen, tts, visuals  # noqa: E402
 
 FONT_CANDIDATES = [
@@ -62,17 +62,20 @@ def _fmt_chapter(seconds: float) -> str:
     return f"{m}:{s:02d}"
 
 
-def _find_resumable() -> Path | None:
+def _find_resumable(wanted: dict | None = None) -> Path | None:
     """Long-form work dir whose run died before its video was rendered.
 
     Prefers the dir with the most finished segments (least work left), then the
     newest, so an almost-done build always wins over a barely-started one.
+    With a wanted plan, only a build of that same script qualifies.
     """
     candidates = []
     for plan_path in (ROOT / "work").glob("*/plan.json"):
         try:
             plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
         except Exception:
+            continue
+        if wanted and any(plan.get(k) != wanted.get(k) for k in ("intro", "items", "outro")):
             continue
         if "items" in plan and not (OUT_DIR / f"long_{plan_path.parent.name}.mp4").exists():
             built = len(list(plan_path.parent.glob("*/*.mp4")))
@@ -191,6 +194,10 @@ def _make_thumbnail(video: Path, text: str, workdir: Path) -> Path | None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-upload", action="store_true")
+    parser.add_argument("--plan-file", default=None,
+                        help="skip the AI writing step and build this prepared plan")
+    parser.add_argument("--result-file", default=None,
+                        help="write a JSON summary of the finished build here (used by the app)")
     args = parser.parse_args()
 
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
@@ -201,7 +208,10 @@ def main() -> int:
         if not args.no_upload:
             recover_orphans(config)
 
-        resume_dir = _find_resumable()
+        prepared = None
+        if args.plan_file:
+            prepared = json.loads(Path(args.plan_file).read_text(encoding="utf-8-sig"))
+        resume_dir = _find_resumable(prepared)
         if resume_dir:
             workdir, stamp = resume_dir, resume_dir.name
             plan = json.loads((workdir / "plan.json").read_text(encoding="utf-8-sig"))
@@ -212,7 +222,7 @@ def main() -> int:
             workdir = ROOT / "work" / stamp
             workdir.mkdir(parents=True, exist_ok=True)
             log("[LONG] 1/6 Generating countdown plan...")
-            plan = longform_gen.generate_longform_plan(config)
+            plan = prepared or longform_gen.generate_longform_plan(config)
             n = len(plan["items"])
             log(f"    theme: {plan['theme']} ({n} items)")
             log(f"    title: {plan['title']}")
@@ -274,6 +284,7 @@ def main() -> int:
             "file": out_file.name,
             "url": url,
         })
+        write_result(args.result_file, out_file, plan, url, thumb)
         log("[LONG] 6/6 Cleaning up...")
         cleanup(workdir, out_file, uploaded=url is not None, config=config)
         log("Done (long-form).")

@@ -11,9 +11,34 @@ no YouTube Studio antes de publicar.
 2. Dê dois cliques em **`INSTALAR.bat`** dentro da pasta.
 
 Ele instala Python, ffmpeg e Node.js se faltarem, instala as bibliotecas, pede a chave do
-Gemini, cria o `config.json` do canal e, se você quiser, já gera um Short de teste. Pode rodar
+Gemini, cria o `config.json` do canal e, se você quiser, já abre o app. Pode rodar
 de novo a qualquer momento: ele pula o que já estiver pronto. Depois, siga só o passo 5
 (conectar ao YouTube) abaixo.
+
+## O app Canal Dark
+
+Abra pelo atalho **Canal Dark** na área de trabalho, ou com dois cliques em **`ABRIR_APP.bat`**.
+Ele roda só no seu computador. Um Gestor recebe os pedidos e passa cada etapa para uma equipe:
+
+| Equipe | O que faz |
+|---|---|
+| **Pesquisa** | A cada 6 horas junta o que está em alta (YouTube, Google Trends, Google Notícias, Wikipedia, datas próximas), sugere temas com nota e link, e aposenta os que passaram de 10 dias. Antes de cada vídeo, reúne as fontes dos fatos. |
+| **Criação** | Escreve o roteiro a partir das fontes, reescreve para soar como fala e monta o vídeo. |
+| **Revisão** | Confere fatos, português e naturalidade do roteiro, que volta para correção até 2 vezes. Depois assiste ao vídeo atrás de tela preta, silêncio, cena sem imagem e imagem errada. |
+| **Código** | A cada 12 horas testa o programa, lê os registros de erro e um arquivo de código. Explica o problema e sugere a correção, sem mudar nada sozinha. |
+
+Como usar:
+
+1. Em **Temas**, escolha um tema sugerido ou escreva o seu.
+2. Acompanhe no **Painel**. Pode fechar a janela: o vídeo em produção continua até terminar.
+3. Em **Vídeos**, assista, leia o relatório da Revisão e aprove, peça mudanças ou descarte.
+   Nada vai para o YouTube sem a sua aprovação.
+4. Quando confiar no resultado, ligue o **Piloto automático**. Ele produz no ritmo definido em
+   Ajustes, para quando há 4 vídeos esperando você, e continua rodando com a janela fechada.
+   Para encerrar tudo, desligue o piloto e feche a janela.
+
+Para a Pesquisa ver os vídeos que mais crescem no nicho, crie uma chave gratuita da YouTube Data
+API no Google Cloud (Credenciais > Criar credenciais > Chave de API) e cole em Ajustes.
 
 O resto deste guia é o passo a passo manual, caso prefira fazer cada etapa.
 
@@ -68,7 +93,9 @@ Siga o passo 4 do README (Google Cloud, YouTube Data API v3, OAuth "Desktop app"
 python authorize.py
 ```
 
-Entre com a conta do canal que vai receber os vídeos.
+Entre com a conta do canal que vai receber os vídeos. No app, isso fica em **Ajustes > Canal no
+YouTube**: escolha o `client_secret.json` e clique em Conectar. Enquanto o projeto no Google Cloud
+estiver em modo de teste, essa conexão vence a cada 7 dias e o app avisa quando for preciso refazer.
 
 ## 6. Primeiro teste, sem subir nada
 
