@@ -81,7 +81,7 @@ def upload_video(video_file: Path, plan: dict, config: dict, is_short: bool = Tr
             "categoryId": up.get("category_id", "27"),
         },
         "status": {
-            "privacyStatus": up.get("privacy", "public"),
+            "privacyStatus": up.get("privacy", "private"),
             "selfDeclaredMadeForKids": bool(up.get("made_for_kids", False)),
             # Mandatory AI-content disclosure: the voiceover is synthetic (edge-tts)
             "containsSyntheticMedia": bool(up.get("contains_synthetic_media", True)),

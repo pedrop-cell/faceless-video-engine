@@ -62,8 +62,13 @@ if (-not (Has "npm")) {
 }
 if (Has "npm") {
     Push-Location (Join-Path $root "remotion")
-    try { npm install --no-audit --no-fund | Out-Host } catch { Write-Host "npm install falhou; o engine usa o ffmpeg." }
+    try { & npm.cmd install --no-audit --no-fund | Out-Host } catch { Write-Host $_ }
+    if (-not (Test-Path "node_modules\.bin\remotion.cmd")) {
+        Write-Host "O Remotion não foi instalado. No app, abra a aba Código e clique em Instalar agora." -ForegroundColor Yellow
+    }
     Pop-Location
+} else {
+    Write-Host "O Node.js não foi instalado (talvez o pedido de permissão tenha sido recusado). No app, abra a aba Código e clique em Instalar agora." -ForegroundColor Yellow
 }
 
 Step "5/6 Chave do Gemini (.env)"

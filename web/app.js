@@ -147,7 +147,7 @@ function codigo() {
     ${S.issues.length ? `<ul class="list">${S.issues.map((i) => `<li class="item"><span class="small ${SEVERITY[i.severity][1]}" style="width:44px">${SEVERITY[i.severity][0]}</span>
       <div><h3>${esc(i.title)}</h3>${i.suggestion ? `<p class="script">${esc(i.suggestion)}</p>` : ""}
       <details data-key="i${i.id}"><summary class="small">Detalhes técnicos</summary><p class="small soft">${esc(i.source)}${i.file ? `, ${esc(i.file)}` : ""}, visto ${when(i.last_seen)}</p><pre>${esc(i.detail)}</pre></details></div>
-      <div class="row"><button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`
+      <div class="row">${i.key === "computador:remotion" ? `<button class="main" data-ask="remotion" ${S.busy.codigo ? "disabled" : ""}>Instalar agora</button>` : ""}<button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`
       : `<p>${S.last.codigo ? `Tudo certo na última verificação, ${when(S.last.codigo)}.` : "A primeira verificação ainda não terminou."}</p>`}`;
 }
 
@@ -156,7 +156,9 @@ function ajustes() {
   const num = (name, label, value, min, max, hint = "") => `<label class="field">${label}<input type="number" name="${name}" value="${esc(value)}" min="${min}" max="${max}" required>${hint ? `<small>${hint}</small>` : ""}</label>`;
   const voices = { "pt-BR-AntonioNeural": "Antônio", "pt-BR-FranciscaNeural": "Francisca", "pt-BR-ThalitaMultilingualNeural": "Thalita" };
   if (c.voice && !voices[c.voice]) voices[c.voice] = c.voice;
-  const privacy = { private: "privado, para você publicar no YouTube Studio", unlisted: "não listado", public: "público" }[c.privacy] || c.privacy;
+  const volumes = { 0: "Sem trilha", 0.06: "Baixo", 0.12: "Médio", 0.2: "Alto" };
+  if (!(+c.music_volume in volumes)) volumes[+c.music_volume] = `Atual (${grade(c.music_volume)})`;
+  const privacies = { private: "Privado", unlisted: "Não listado", public: "Público" };
   return `<div class="head"><h1>Ajustes</h1></div>
   <form id="keys-form"><fieldset><legend>Chaves gratuitas</legend>
     <label class="field">Gemini<input name="gemini" type="password" autocomplete="off" placeholder="${S.keys.gemini ? "Já configurada. Cole outra para trocar." : "Cole a chave aqui"}">
@@ -165,7 +167,7 @@ function ajustes() {
       <small>Deixa a Pesquisa ver os vídeos do nicho que mais crescem. Crie em <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">console.cloud.google.com</a>, com a YouTube Data API v3 ativada.</small></label>
     <div><button class="main">Salvar chaves</button></div></fieldset></form>
   <fieldset><legend>Canal no YouTube</legend>
-    <p>${y.connected ? `<span class="ok">Conectado.</span> Vídeos aprovados sobem como ${esc(privacy)}.` : y.secret ? "Falta entrar com a conta do canal." : "Sem conexão, os vídeos aprovados ficam na pasta para você enviar à mão."}</p>
+    <p>${y.connected ? `<span class="ok">Conectado.</span> Vídeos aprovados sobem como: ${esc(privacies[c.privacy] || c.privacy)}.` : y.secret ? "Falta entrar com a conta do canal." : "Sem conexão, os vídeos aprovados ficam na pasta para você enviar à mão."}</p>
     ${y.secret ? "" : `<label class="field">Arquivo client_secret.json<input type="file" id="secret" accept=".json,application/json"><small>O passo 5 do GUIA_PTBR.md mostra como criar.</small></label>`}
     ${y.secret ? `<div><button data-connect ${y.connecting ? "disabled" : ""}>${y.connecting ? "Termine o login no navegador…" : y.connected ? "Conectar de novo" : "Conectar o YouTube"}</button></div>` : ""}</fieldset>
   <form id="settings-form"><fieldset><legend>Ritmo do piloto automático</legend><div class="pair">
@@ -176,8 +178,13 @@ function ajustes() {
       <label class="field">Nicho<textarea name="niche" required>${esc(c.niche)}</textarea></label>
       <label class="field">Jeito do narrador<textarea name="persona" required>${esc(c.persona)}</textarea></label>
       <div class="pair"><label class="field">Voz<select name="voice">${Object.entries(voices).map(([id, n]) => `<option value="${esc(id)}" ${id === c.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
-      ${num("short_seconds", "Duração do Short (segundos)", c.short_seconds, 20, 170)}${num("long_items", "Histórias no vídeo longo", c.long_items, 3, 15)}
+      ${num("short_seconds", "Duração do Short (segundos)", c.short_seconds, 20, 170)}
+      <label class="field">Volume da trilha<select name="music_volume">${Object.entries(volumes).map(([id, n]) => `<option value="${id}" ${+id === +c.music_volume ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      ${num("long_items", "Histórias no vídeo longo", c.long_items, 3, 15)}
       ${num("long_item_words", "Palavras por história", c.long_item_words, 60, 400, `Dá cerca de ${Math.round((c.long_items * c.long_item_words + 80) / 150)} min por vídeo.`)}</div></fieldset>`}
+    ${S.config_error ? "" : `<fieldset><legend>Envio ao YouTube</legend>
+      <label class="field">Quem vê o vídeo quando ele sobe<select name="privacy">${Object.entries(privacies).map(([id, n]) => `<option value="${id}" ${id === c.privacy ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <small>Em Privado, só você vê até publicar no YouTube Studio. Em Público, o vídeo vai ao ar assim que você aprovar.</small></label></fieldset>`}
     <div><button class="main">Salvar ajustes</button></div></form>`;
 }
 
@@ -257,6 +264,7 @@ async function refresh() {
     if (S) toast("O app foi fechado. Abra de novo pelo ABRIR_APP.");
     return;
   }
+  S.busy.codigo = S.busy.preparo || S.busy.codigo;
   draw();
   const current = detail && S.videos.find((v) => v.id === detail.id);
   // refresh the open video when it changes, unless the person is watching or typing

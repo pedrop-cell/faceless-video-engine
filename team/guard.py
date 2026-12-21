@@ -12,7 +12,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
-from src import llm
+from src import llm, music, remotion_render
 
 from .common import CONFIG_FILE, LOG_DIR, ROOT, load_config, python_exe, run
 from .store import Store
@@ -51,7 +51,7 @@ def _key(*parts) -> str:
     return hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:16]
 
 
-def check_setup() -> list:
+def check_setup(remotion_error: str = "") -> list:
     """(key, severity, title, detail, suggestion) for everything the PC is missing."""
     out = []
     for tool in ("ffmpeg", "ffprobe"):
@@ -62,11 +62,12 @@ def check_setup() -> list:
         out.append(("gemini", "grave", "Falta a chave do Gemini",
                     "As equipes usam o Gemini para pesquisar, escrever e revisar.",
                     "Crie a chave grátis no Google AI Studio e cole em Ajustes."))
-    if not (shutil.which("npx") and (ROOT / "remotion" / "node_modules").exists()):
+    if not remotion_render.available():
         out.append(("remotion", "leve", "O renderizador Remotion não está instalado",
-                    "Os vídeos saem pelo ffmpeg, com animações mais simples.",
-                    "Rode o INSTALAR.bat de novo para instalar o Node.js e o Remotion."))
-    if not any((ROOT / "assets" / "music").rglob("*.mp3")):
+                    "Os vídeos saem pelo ffmpeg, com animações mais simples."
+                    + (f"\n\nÚltima tentativa: {remotion_error}" if remotion_error else ""),
+                    "Clique em Instalar agora. Se o Windows pedir permissão, clique em Sim."))
+    if not music.has_music():
         out.append(("music", "leve", "Os vídeos estão sem trilha sonora",
                     "A pasta assets/music está vazia, então só há a voz.",
                     "Baixe músicas da Biblioteca de Áudio do YouTube e coloque os .mp3 em "
@@ -214,7 +215,7 @@ def run_checks(store: Store, config: dict | None) -> int:
             fresh += store.report_issue(key, source, severity, title, detail, suggestion, file)
         store.resolve_missing(source, seen)
 
-    publish("computador", check_setup())
+    publish("computador", check_setup(store.get("remotion_error", "")))
     publish("código", check_static())
     publish("testes", check_tests())
     publish("versão", check_update())

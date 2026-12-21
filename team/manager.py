@@ -15,9 +15,9 @@ import threading
 import time
 from datetime import datetime
 
-from src import longform_gen, script_gen, upload
+from src import longform_gen, music, remotion_render, script_gen, upload
 
-from . import creation, guard, research, review
+from . import creation, guard, repair, research, review
 from .common import load_config, log_error
 from .store import Store
 
@@ -43,7 +43,8 @@ class Manager:
         self.busy: dict = {}  # team -> what it is doing right now
         self._stop = threading.Event()
         self._cancel: dict = {}  # video id -> Event, only while it is being worked on
-        self._asked = {"pesquisa": threading.Event(), "codigo": threading.Event()}
+        self._asked = {"pesquisa": threading.Event(), "codigo": threading.Event(),
+                       "remotion": threading.Event()}
         self._publish_lock = threading.Lock()
         self._recover()
 
@@ -78,8 +79,9 @@ class Manager:
     def is_working(self) -> bool:
         return bool(self.busy) or bool(self.store.videos(("queued", "working", "uploading")))
 
-    def _delegate(self, team: str, task: str, video_id: int | None = None) -> None:
-        self.busy[team] = task
+    def _delegate(self, team: str, task: str, video_id: int | None = None, slot: str = "") -> None:
+        """slot: where to show the task when a team may be doing two things at once."""
+        self.busy[slot or team] = task
         self.store.event("gestor", f"{TEAMS[team]}: {task}", video_id=video_id)
 
     # ------------------------------------------------------------ support: research and code
@@ -150,7 +152,39 @@ class Manager:
                 return best["id"], kind
         return None
 
+    def _prepare(self) -> None:
+        """Fix what this computer is missing. Runs between videos, never during one:
+        a half-installed renderer would break the render in progress."""
+        if not music.has_music() and not self.store.get("music_tried"):
+            self._delegate("codigo", "criar trilhas sonoras originais, porque a pasta de músicas está vazia", slot="preparo")
+            try:
+                self.store.event("codigo", f"{music.make_all()} trilhas criadas em assets/music", "ok")
+            except Exception:
+                self.store.event("codigo", f"As trilhas não foram criadas: {log_error('music')}", "erro")
+            finally:
+                self.store.set("music_tried", True)
+                self.busy.pop("preparo", None)
+            self.ask("codigo")
+        # by itself only once and only if Node.js is there; the button can always retry
+        auto = not remotion_render.available() and not self.store.get("remotion_tried") and repair.find_node()
+        if auto or self._asked["remotion"].is_set():
+            self._asked["remotion"].clear()
+            self._delegate("codigo", "instalar o renderizador Remotion, que pode levar alguns minutos", slot="preparo")
+            try:
+                repair.install_remotion()
+                self.store.set("remotion_error", "")
+                self.store.event("codigo", "Remotion instalado", "ok")
+            except Exception as e:
+                message = str(e) if isinstance(e, RuntimeError) else log_error("remotion")
+                self.store.set("remotion_error", message)
+                self.store.event("codigo", f"O Remotion não foi instalado: {message}", "erro")
+            finally:
+                self.store.set("remotion_tried", True)
+                self.busy.pop("preparo", None)
+            self.ask("codigo")
+
     def _production_loop(self) -> None:
+        self._prepare()
         queue = self.store.videos(("queued",))
         if queue:
             self._work_on(queue[0])
