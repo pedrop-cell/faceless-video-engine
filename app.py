@@ -348,6 +348,7 @@ def main() -> int:
     manager = Manager(store)
     app = create_app(store, manager)
     repair.find_node()
+    repair.find_ffmpeg()
     server = make_server("127.0.0.1", args.port, app, threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     manager.start()

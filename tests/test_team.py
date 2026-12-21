@@ -229,10 +229,19 @@ class GuardTest(unittest.TestCase):
             file.write_text("value = compute()\n" * 20, encoding="utf-8")
             answer = {"bugs": [{"line": "value = compute()", "title": "real"},
                                {"line": "not in the file()", "title": "inventado"}]}
+            replies = iter([answer, {"real": True}])
             with mock.patch.object(guard, "_files", lambda: [file]), \
-                    mock.patch.object(llm, "generate_json", lambda *a, **k: answer):
+                    mock.patch.object(llm, "generate_json", lambda *a, **k: next(replies)):
                 self.assertEqual(guard.review_next_file(store, CONFIG)[1], 1)
                 self.assertIsNone(guard.review_next_file(store, CONFIG))  # unchanged: not read again
+
+            # a changed file is read again, and a claim the sceptic rejects closes the issue
+            file.write_text("value = compute()\n" * 21, encoding="utf-8")
+            replies = iter([answer, {"real": False}])
+            with mock.patch.object(guard, "_files", lambda: [file]), \
+                    mock.patch.object(llm, "generate_json", lambda *a, **k: next(replies)):
+                self.assertEqual(guard.review_next_file(store, CONFIG)[1], 0)
+            self.assertEqual(store.issues(), [])
 
 
 class LlmTest(unittest.TestCase):

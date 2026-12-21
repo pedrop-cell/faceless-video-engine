@@ -6,10 +6,14 @@ quietly UNDER the opening hook of every video as a recognizable audio fingerprin
 
 Run:  python make_brand_sound.py   ->  assets/brand/sonic_logo_{1,2,3}.mp3
 """
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 BRAND = Path(__file__).resolve().parent / "assets" / "brand"
+if not shutil.which("ffmpeg"):
+    sys.exit("ffmpeg not found. On Windows, run INSTALAR.bat and open a new window.")
 BRAND.mkdir(parents=True, exist_ok=True)
 
 

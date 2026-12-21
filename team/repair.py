@@ -25,6 +25,18 @@ def find_node() -> bool:
     return False
 
 
+def find_ffmpeg() -> bool:
+    """Same as find_node, for the places winget puts ffmpeg."""
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return True
+    winget = Path(os.getenv("LOCALAPPDATA") or "-") / "Microsoft" / "WinGet"
+    for folder in (winget / "Links", *winget.glob("Packages/Gyan.FFmpeg*/*/bin")):
+        if (folder / "ffmpeg.exe").exists():
+            os.environ["PATH"] += os.pathsep + str(folder)
+            return True
+    return False
+
+
 def _tail(result: subprocess.CompletedProcess) -> str:
     lines = [ln.strip() for ln in (result.stderr + "\n" + result.stdout).splitlines() if ln.strip()]
     errors = [ln for ln in lines if "ERR!" in ln or "error" in ln.lower()]

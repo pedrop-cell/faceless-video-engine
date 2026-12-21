@@ -34,6 +34,9 @@ dão resultado errado numa situação que acontece de verdade no uso normal, no 
 nomes, documentação, desempenho e hipóteses improváveis. O programa roda no computador de uma pessoa
 e só ela usa.
 
+Não aponte: programa, biblioteca, chave ou arquivo de configuração que falte no computador (outra
+verificação já cuida disso), falta de internet, nem erro que o programa já deixa aparecer com clareza.
+
 Arquivo {name}:
 {code}
 
@@ -41,6 +44,23 @@ Responda SOMENTE com JSON válido, com no máximo 3 itens, e lista vazia se não
 {{"bugs": [{{"line": "a linha de código exata, copiada do arquivo", "title": "o bug em até 12
 palavras", "scenario": "a situação concreta em que ele acontece e o resultado errado",
 "fix": "a mudança exata no código"}}]}}"""
+
+CONFIRM_PROMPT = """Outro revisor afirma que este código Python tem um bug. Tente provar que ele está
+ERRADO. O bug só é real se você conseguir apontar, no próprio código, o caminho que leva ao resultado
+errado durante o uso normal. Não é bug se: depende de algo faltar no computador (programa, chave,
+internet, configuração); fala de uma opção ou tela que o código não mostra existir; ou o código já
+trata o caso em outro ponto.
+
+Afirmação: {title}
+Cenário: {scenario}
+Linha: {line}
+
+Arquivo {name}:
+{code}
+
+Responda SOMENTE com JSON válido: {{"reason": "sua conclusão em uma frase", "real": true ou false}}"""
+
+REVIEW_VERSION = 2  # raise it when the prompts change, so every file is read again
 
 
 def _files() -> list:
@@ -181,7 +201,7 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
     reviewed = store.get("reviewed_files", {})
     for path in _files():
         code = path.read_text(encoding="utf-8-sig")
-        name, digest = path.relative_to(ROOT).as_posix(), _key(code)
+        name, digest = path.relative_to(ROOT).as_posix(), _key(REVIEW_VERSION, code)
         if len(code) < 200 or reviewed.get(name) == digest:
             continue
         answer = llm.generate_json(BUGS_PROMPT.format(name=name, code=code), config,
@@ -191,6 +211,12 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
             quoted = str(bug.get("line") or "").strip()
             if len(quoted) < 5 or quoted not in rows:
                 continue  # a bug on a line that does not exist is an invented bug
+            # a first reading invents problems; only what survives a sceptic is shown
+            check = llm.generate_json(CONFIRM_PROMPT.format(
+                title=bug.get("title"), scenario=bug.get("scenario"), line=quoted, name=name, code=code),
+                config, model=llm.quality_model(config))
+            if check.get("real") is not True:
+                continue
             key = _key("review", name, quoted)
             seen.add(key)
             store.report_issue(key, f"leitura:{name}", "medio", str(bug.get("title") or "Possível bug"),
