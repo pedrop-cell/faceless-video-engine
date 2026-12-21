@@ -141,14 +141,23 @@ function videos() {
     ${html || `<p class="soft">Nenhum vídeo ainda. Escolha um tema na aba Temas para começar.</p>`}`;
 }
 
-function codigo() {
-  return `<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Ela sugere a correção, mas não muda o programa sozinha.</p></div>
-    <button data-ask="codigo" ${S.busy.codigo ? "disabled" : ""}>${S.busy.codigo ? "Verificando…" : "Verificar agora"}</button></div>
-    ${S.issues.length ? `<ul class="list">${S.issues.map((i) => `<li class="item"><span class="small ${SEVERITY[i.severity][1]}" style="width:44px">${SEVERITY[i.severity][0]}</span>
+const isSuspicion = (i) => i.source.startsWith("leitura:");
+
+function issueList(issues) {
+  return `<ul class="list">${issues.map((i) => `<li class="item"><span class="small ${isSuspicion(i) ? "soft" : SEVERITY[i.severity][1]}" style="width:44px">${isSuspicion(i) ? "Dúvida" : SEVERITY[i.severity][0]}</span>
       <div><h3>${esc(i.title)}</h3>${i.suggestion ? `<p class="script">${esc(i.suggestion)}</p>` : ""}
       <details data-key="i${i.id}"><summary class="small">Detalhes técnicos</summary><p class="small soft">${esc(i.source)}${i.file ? `, ${esc(i.file)}` : ""}, visto ${when(i.last_seen)}</p><pre>${esc(i.detail)}</pre></details></div>
-      <div class="row">${i.key === "computador:remotion" ? `<button class="main" data-ask="remotion" ${S.busy.codigo ? "disabled" : ""}>Instalar agora</button>` : ""}<button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`
-      : `<p>${S.last.codigo ? `Tudo certo na última verificação, ${when(S.last.codigo)}.` : "A primeira verificação ainda não terminou."}</p>`}`;
+      <div class="row">${i.key === "computador:remotion" ? `<button class="main" data-ask="remotion" ${S.busy.codigo ? "disabled" : ""}>Instalar agora</button>` : ""}<button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`;
+}
+
+function codigo() {
+  const confirmed = S.issues.filter((i) => !isSuspicion(i)), suspicions = S.issues.filter(isSuspicion);
+  return `<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Ela sugere a correção, mas não muda o programa sozinha.</p></div>
+    <button data-ask="codigo" ${S.busy.codigo ? "disabled" : ""}>${S.busy.codigo ? "Verificando…" : "Verificar agora"}</button></div>
+    ${confirmed.length ? issueList(confirmed)
+      : `<p>${S.last.codigo ? `Tudo certo na última verificação, ${when(S.last.codigo)}.` : "A primeira verificação ainda não terminou."}</p>`}
+    ${suspicions.length ? `<details data-key="suspicions"><summary>Suspeitas da leitura por IA (${suspicions.length})</summary>
+      <p class="soft small" style="margin:6px 0 12px">A IA leu o código e imaginou estes casos. Nenhum aconteceu no seu computador, e boa parte costuma ser alarme falso. Não precisa fazer nada.</p>${issueList(suspicions)}</details>` : ""}`;
 }
 
 function ajustes() {
@@ -197,7 +206,7 @@ function draw(force) {
   const waiting = S.videos.filter((v) => v.status === "waiting").length;
   $("#n-temas").textContent = S.topics.length || "";
   $("#n-videos").textContent = waiting || "";
-  $("#n-codigo").textContent = S.issues.length || "";
+  $("#n-codigo").textContent = S.issues.filter((i) => !isSuspicion(i)).length || "";
   $("#autopilot").checked = S.settings.autopilot;
   document.title = waiting ? `(${waiting}) Canal Dark` : "Canal Dark";
   const main = $("#view");
