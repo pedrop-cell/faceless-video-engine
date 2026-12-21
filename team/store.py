@@ -182,6 +182,10 @@ class Store:
             self.set_issue_status(issue_id, "resolved")
         return len(gone)
 
+    def drop_readings(self) -> None:
+        """Forget every open suspicion that came from an older way of reading the code."""
+        self._exec("UPDATE issues SET status='resolved' WHERE status='open' AND source LIKE 'leitura:%'")
+
     def issue_by_key(self, key: str) -> dict | None:
         rows = self._rows("SELECT * FROM issues WHERE key=?", (key,))
         return rows[0] if rows else None

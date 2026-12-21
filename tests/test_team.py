@@ -222,6 +222,14 @@ class GuardTest(unittest.TestCase):
         store.report_issue("a", "s", "grave", "A")
         self.assertEqual(store.issues(), [])
 
+    def test_new_reading_rules_drop_old_suspicions_only(self):
+        store = Store(":memory:")
+        store.report_issue("a", "leitura:run_daily.py", "medio", "suspeita antiga")
+        store.report_issue("b", "registro", "medio", "erro real")
+        with mock.patch.object(guard, "_files", lambda: []):
+            guard.review_next_file(store, CONFIG)
+        self.assertEqual([i["title"] for i in store.issues()], ["erro real"])
+
     def test_invented_bugs_are_dropped(self):
         store = Store(":memory:")
         with tempfile.TemporaryDirectory(dir=common.ROOT / "tests") as tmp:

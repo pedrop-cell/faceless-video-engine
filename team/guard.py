@@ -49,7 +49,8 @@ CONFIRM_PROMPT = """Outro revisor afirma que este código Python tem um bug. Ten
 ERRADO. O bug só é real se você conseguir apontar, no próprio código, o caminho que leva ao resultado
 errado durante o uso normal. Não é bug se: depende de algo faltar no computador (programa, chave,
 internet, configuração); fala de uma opção ou tela que o código não mostra existir; ou o código já
-trata o caso em outro ponto.
+trata o caso em outro ponto, como um filtro, um glob ou uma condição anterior que impede o valor
+problemático de chegar à linha. Siga de onde vem cada valor antes de responder.
 
 Afirmação: {title}
 Cenário: {scenario}
@@ -60,7 +61,7 @@ Arquivo {name}:
 
 Responda SOMENTE com JSON válido: {{"reason": "sua conclusão em uma frase", "real": true ou false}}"""
 
-REVIEW_VERSION = 2  # raise it when the prompts change, so every file is read again
+REVIEW_VERSION = 3  # raise it when the prompts change, so every file is read again
 
 
 def _files() -> list:
@@ -198,6 +199,9 @@ def explain(error: tuple, config: dict) -> tuple[str, str]:
 
 def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
     """Read one file that changed since it was last read. Returns (name, bugs) or None."""
+    if store.get("review_version") != REVIEW_VERSION:
+        store.drop_readings()  # one file is read per round: old claims would linger for days
+        store.set("review_version", REVIEW_VERSION)
     reviewed = store.get("reviewed_files", {})
     for path in _files():
         code = path.read_text(encoding="utf-8-sig")
@@ -268,7 +272,8 @@ def run_checks(store: Store, config: dict | None) -> int:
                 store.event("codigo", f"Leu {done[0]}: " + (f"{done[1]} possíveis bugs" if done[1] else "nada errado"))
         except Exception as e:
             store.event("codigo", f"A leitura do código por IA não respondeu: {str(e)[:120]}", "aviso")
-    total = len(store.issues())
+    # what the AI suspects from reading is not a confirmed problem, so it is not counted
+    total = sum(not i["source"].startswith("leitura:") for i in store.issues())
     store.event("codigo", f"Verificação completa: {total} {'ponto' if total == 1 else 'pontos'} em aberto" if total
                 else "Verificação completa: tudo certo", "aviso" if fresh else "ok")
     return fresh
