@@ -71,7 +71,7 @@ def _find_resumable() -> Path | None:
     candidates = []
     for plan_path in (ROOT / "work").glob("*/plan.json"):
         try:
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
         except Exception:
             continue
         if "items" in plan and not (OUT_DIR / f"long_{plan_path.parent.name}.mp4").exists():
@@ -188,7 +188,7 @@ def main() -> int:
     parser.add_argument("--no-upload", action="store_true")
     args = parser.parse_args()
 
-    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
     cfg = _longform_config(config)
     OUT_DIR.mkdir(exist_ok=True)
 
@@ -199,7 +199,7 @@ def main() -> int:
         resume_dir = _find_resumable()
         if resume_dir:
             workdir, stamp = resume_dir, resume_dir.name
-            plan = json.loads((workdir / "plan.json").read_text(encoding="utf-8"))
+            plan = json.loads((workdir / "plan.json").read_text(encoding="utf-8-sig"))
             n = len(plan["items"])
             log(f"[LONG] 1/6 Resuming interrupted build {stamp} ({plan['theme']})")
         else:

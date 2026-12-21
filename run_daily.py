@@ -147,7 +147,7 @@ def recover_orphans(config: dict) -> None:
                 video.unlink(missing_ok=True)
                 shutil.rmtree(plan_path.parent, ignore_errors=True)
                 continue
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
             label = plan.get("topic") or plan.get("theme")
             log(f"Recovery: uploading stranded video {video.name} ({label})...")
             from src import upload
@@ -185,7 +185,7 @@ def main() -> int:
     parser.add_argument("--recover-only", action="store_true")
     args = parser.parse_args()
 
-    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
 
     # pick up anything a crashed run left behind before (or instead of) a new run
     if args.recover_only:
@@ -212,7 +212,7 @@ def main() -> int:
     try:
         log("1/6 Generating topic + script...")
         if args.plan_file:
-            plan = json.loads(Path(args.plan_file).read_text(encoding="utf-8"))
+            plan = json.loads(Path(args.plan_file).read_text(encoding="utf-8-sig"))
         else:
             plan = script_gen.generate_video_plan(config, forced_topic=args.topic)
         log(f"    topic: {plan['topic']}")
