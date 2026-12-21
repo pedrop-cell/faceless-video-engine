@@ -1,0 +1,114 @@
+{
+  "_comment": "Configuração de exemplo para um canal de história e curiosidades em português do Brasil. Copie para config.json. Chaves que começam com _comment são explicações e o engine as ignora.",
+  "_comment_niche": "The single most important setting. Describe the niche in one rich sentence: not just the subject, but the angle that makes people click. The topic picker and script writer both read this verbatim.",
+  "niche": "história e curiosidades do mundo: episódios reais pouco conhecidos, decisões absurdas que mudaram o rumo da história, invenções acidentais, mistérios históricos ainda debatidos e detalhes do cotidiano de outras épocas que parecem inventados mas são verdade",
+  "_comment_channel_persona": "Who the narrator is and how the channel should feel. This shapes tone, pacing, and how videos end.",
+  "channel_persona": "Um narrador curioso e envolvente, como um amigo que conta a melhor história da mesa. Começa pelo detalhe mais surpreendente, usa frases curtas e vívidas, explica tudo sem jargão e termina cada vídeo com uma pergunta que puxa os espectadores para os comentários.",
+  "_comment_editorial": "The rules the AI writes under. This block is what lets one codebase serve unrelated channels: leave it out entirely and the engine uses its built-in defaults. Every field is optional.",
+  "editorial": {
+    "cta": "Inscreva-se para mais histórias que ninguém te contou.",
+    "item_noun": "fato histórico",
+    "banned_topics": "Titanic como fato isolado, Napoleão baixinho, vikings com chifres, a Grande Muralha vista do espaço, Cleópatra mais perto da Lua que das pirâmides",
+    "banned_kinds": "listas secas de datas, reis e batalhas sem história, sem personagem e sem consequência",
+    "stakes": "o espanto de descobrir que pessoas comuns viveram algo inacreditável, como uma decisão pequena mudou o mundo e o que isso revela sobre o presente do espectador",
+    "prefer": "episódios documentados pouco conhecidos, história do Brasil e da América Latina, invenções acidentais, erros que viraram tradição, mistérios que historiadores ainda debatem",
+    "strongest_angles": "o detalhe que parece mentira mas está documentado, a pessoa comum que mudou a história, a origem inesperada de algo que o espectador usa todo dia, o plano absurdo que quase deu certo",
+    "hook_examples": "Ruim: 'A história tem muitos fatos interessantes.' Bom: 'Em 1518, centenas de pessoas dançaram até a morte numa cidade francesa.'",
+    "visual_direction": "Imagens de época condizentes com o lugar e o período da história narrada; nada de cenários modernos em histórias antigas.",
+    "extra_rules": "Nunca invente datas, nomes ou números. Se um detalhe é debatido por historiadores, diga isso em uma frase curta."
+  },
+  "video": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "target_seconds": 45,
+    "clips_count": 5,
+    "transition_seconds": 0.35,
+    "music_volume": 0.06,
+    "_comment_ai_image_ratio": "Balance of AI-generated visuals vs stock footage: 0 is all stock, 1 is all AI.",
+    "ai_image_ratio": 0.5,
+    "_comment_ai_style": "The house look of every generated image. The most important setting for a channel with a distinct visual identity. Injected into every image prompt.",
+    "ai_style": "pintura histórica cinematográfica, iluminação dramática de fim de tarde, tons sépia e dourados, textura de óleo sobre tela, realista",
+    "_comment_renderer": "remotion (default) renders with the Remotion project in remotion/ (needs Node 18+ and one npm install there) and falls back to ffmpeg automatically; set to ffmpeg to skip Remotion entirely.",
+    "renderer": "remotion",
+    "_comment_fallback_search_terms": "Stock-footage searches used when the script does not suggest anything better. Keep them generic to your niche.",
+    "fallback_search_terms": [
+      "old city street",
+      "ancient ruins",
+      "historical map",
+      "old library books",
+      "candlelight room",
+      "vintage photograph"
+    ]
+  },
+  "tts": {
+    "_comment": "Qualquer voz neural do Edge serve; rode 'edge-tts --list-voices' e procure por pt-BR. Alternativas: pt-BR-FranciscaNeural, pt-BR-ThalitaMultilingualNeural.",
+    "voice": "pt-BR-AntonioNeural",
+    "rate": "+8%",
+    "dynamic": true
+  },
+  "llm": {
+    "_comment": "model handles bulk utility calls. quality_model is used for the few calls a day where the writing is the product (topic research, the script, the critic review); it falls back down the chain automatically if its free-tier quota runs out.",
+    "provider": "gemini",
+    "model": "gemini-flash-latest",
+    "quality_model": "gemini-2.5-pro"
+  },
+  "captions": {
+    "_comment": "Colors are ASS-format &HAABBGGRR. highlight_color is the karaoke word highlight.",
+    "font": "Arial Black",
+    "font_size": 88,
+    "words_per_chunk": 3,
+    "primary_color": "&H00FFFFFF",
+    "highlight_color": "&H0000D7FF"
+  },
+  "cleanup": {
+    "_comment": "keep_local_videos 0 deletes finished videos after upload; they live on YouTube. broll_cache_mb caps the stock-footage cache.",
+    "keep_local_videos": 0,
+    "broll_cache_mb": 150
+  },
+  "branding": {
+    "_comment": "Optional sonic signature mixed under the last seconds of every video. Point it at your own mp3 (make_brand_sound.py can generate candidates), or leave the path empty for none.",
+    "sonic_logo": "",
+    "sonic_logo_volume": 0.5
+  },
+  "_comment_playlists": "Playlist names the channel sorts videos into. The engine creates them on YouTube if they do not exist and assigns every video to the best fit.",
+  "playlists": [
+    "Histórias que Ninguém Contou",
+    "Mistérios da História",
+    "Origens Inesperadas",
+    "História do Brasil"
+  ],
+  "upload": {
+    "_comment": "privacy private: os vídeos sobem como privados para você revisar no YouTube Studio e publicar manualmente. category_id 27 é Educação.",
+    "enabled": true,
+    "privacy": "private",
+    "category_id": "27",
+    "made_for_kids": false,
+    "contains_synthetic_media": true,
+    "extra_tags": [
+      "shorts",
+      "historia",
+      "curiosidades",
+      "fatoshistoricos",
+      "voce sabia",
+      "historiadobrasil"
+    ]
+  },
+  "_comment_schedule_time": "Local time the daily scheduled task fires, 24h format.",
+  "schedule_time": "09:00",
+  "longform": {
+    "_comment": "The weekly long-form countdown video: how many items, how long each runs, and when it builds.",
+    "items_count": 8,
+    "item_words": 135,
+    "intro_words": 45,
+    "outro_words": 35,
+    "width": 1920,
+    "height": 1080,
+    "font_size": 60,
+    "hook_font_size": 80,
+    "schedule_day": "Sunday",
+    "schedule_time": "13:00"
+  },
+  "_comment_language": "Idioma de tudo o que o espectador vê (roteiro, título, descrição, tags, comentário). Buscas de imagens continuam em inglês.",
+  "language": "Brazilian Portuguese"
+}

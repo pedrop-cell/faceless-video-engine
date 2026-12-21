@@ -125,7 +125,7 @@ def generate_longform_plan(config: dict) -> dict:
     except Exception as exc:  # the feedback signal must never break the weekly run
         print(f"    performance signal skipped: {exc}")
         performance = "(no performance data yet — pick purely on the scoring rules)"
-    from .script_gen import editorial
+    from .script_gen import editorial, language_block
     ed = editorial(config)
     prompt = PROMPT_TEMPLATE.format(
         performance=performance,
@@ -139,7 +139,7 @@ def generate_longform_plan(config: dict) -> dict:
         outro_words=int(lf.get("outro_words", 35)),
         playlists=", ".join(config.get("playlists", ["Mind Facts"])),
         **ed,
-    )
+    ) + language_block(config)
     plan = llm.generate_json(prompt, config, model=llm.quality_model(config))
     for key in ("theme", "title", "description", "tags", "thumbnail_text",
                 "intro", "items", "outro"):
