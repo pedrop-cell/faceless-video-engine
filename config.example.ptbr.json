@@ -17,6 +17,11 @@
     "visual_direction": "Imagens de época condizentes com o lugar e o período da história narrada; nada de cenários modernos em histórias antigas.",
     "extra_rules": "Nunca invente datas, nomes ou números. Se um detalhe é debatido por historiadores, diga isso em uma frase curta."
   },
+  "_comment_research": "Onde a equipe de Pesquisa do app procura o que está em alta: buscas no YouTube (precisa da YOUTUBE_API_KEY gratuita) e no Google Notícias.",
+  "research": {
+    "youtube_queries": ["história curiosidades", "mistérios da história", "história do Brasil"],
+    "news_queries": ["descoberta arqueológica", "historiadores descobrem", "curiosidade histórica"]
+  },
   "video": {
     "width": 1080,
     "height": 1920,
@@ -55,7 +60,9 @@
     "_comment": "model handles bulk utility calls. quality_model is used for the few calls a day where the writing is the product (topic research, the script, the critic review); it falls back down the chain automatically if its free-tier quota runs out.",
     "provider": "gemini",
     "model": "gemini-flash-latest",
-    "quality_model": "gemini-2.5-pro"
+    "quality_model": "gemini-2.5-pro",
+    "_comment_search_model": "Modelo que pesquisa no Google antes de responder. Só alguns incluem a busca no plano grátis.",
+    "search_model": "gemini-2.5-flash"
   },
   "captions": {
     "_comment": "Colors are ASS-format &HAABBGGRR. highlight_color is the karaoke word highlight.",

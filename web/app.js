@@ -1,0 +1,318 @@
+"use strict";
+const $ = (sel) => document.querySelector(sel);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const link = (url) => (/^https?:\/\//.test(url || "") ? esc(url) : "#");
+
+let S = null;            // latest state from the server
+let view = "painel";
+let shown = "";          // last HTML drawn, so an unchanged screen is never touched
+let detail = null;       // {id, updated} of the open video
+
+const STATUS = {
+  queued: ["Na fila", "soft"], working: ["Em produção", "wait"], waiting: ["Esperando você", "wait"],
+  approved: ["Aprovado", "ok"], uploading: ["Enviando ao YouTube", "wait"], published: ["No YouTube", "ok"],
+  rejected: ["Descartado", "soft"], failed: ["Parou com erro", "bad"], cancelled: ["Cancelado", "soft"],
+};
+const STEPS = [["apuracao", "Apurar fatos"], ["roteiro", "Escrever roteiro"], ["revisao_roteiro", "Revisar roteiro"],
+  ["montagem", "Montar vídeo"], ["revisao_video", "Revisar vídeo"]];
+const JOBS = {
+  pesquisa: "Procura o que está em alta no nicho e apura os fatos.",
+  criacao: "Escreve o roteiro como gente fala e monta o vídeo.",
+  revisao: "Procura erros no roteiro e no vídeo pronto.",
+  codigo: "Procura bugs no programa, nos registros e no computador.",
+};
+const SEVERITY = { grave: ["Grave", "bad"], medio: ["Médio", "wait"], leve: ["Leve", "soft"] };
+const kindName = (k) => (k === "long" ? "Vídeo longo" : "Short");
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const grade = (n) => String(n).replace(".", ",");
+const upper = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function when(ts) {
+  const min = Math.floor((Date.now() / 1000 - ts) / 60);
+  if (min < 1) return "agora há pouco";
+  if (min < 60) return `há ${min} min`;
+  if (min < 1440) return `há ${Math.floor(min / 60)} h`;
+  return `há ${plural(Math.floor(min / 1440), "dia", "dias")}`;
+}
+
+function toast(text) {
+  $("#toast").textContent = text;
+  $("#toast").classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => $("#toast").classList.remove("show"), 4500);
+}
+
+async function post(path, data, message) {
+  try {
+    const res = await fetch(`/api/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-App": "canal-dark" },
+      body: JSON.stringify(data || {}),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Algo deu errado. Tente de novo.");
+    if (message) toast(message);
+    await refresh();
+    return true;
+  } catch (e) {
+    toast(e.message === "Failed to fetch" ? "O app foi fechado. Abra de novo pelo ABRIR_APP." : e.message);
+    return false;
+  }
+}
+
+/* ---------- screens ---------- */
+function notices() {
+  let html = "";
+  if (S.config_error) html += `<div class="notice"><p>${esc(S.config_error)}</p></div>`;
+  if (!S.keys.gemini) html += `<div class="notice"><p>As equipes precisam da chave gratuita do Gemini para trabalhar.</p>
+    <button class="main" data-go="ajustes">Colocar a chave</button></div>`;
+  return html;
+}
+
+function steps(v) {
+  const at = STEPS.findIndex(([id]) => id === v.step);
+  return `<ol class="steps">${STEPS.map(([, name], i) =>
+    `<li class="${i < at ? "done" : i === at ? "now" : ""}">${i < at ? "✓ " : ""}${name}</li>`).join("")}</ol>`;
+}
+
+function painel() {
+  const working = S.videos.find((v) => v.status === "working");
+  const queued = S.videos.filter((v) => v.status === "queued").length;
+  const waiting = S.videos.filter((v) => v.status === "waiting");
+  const auto = S.settings.autopilot;
+  let plan;
+  if (working) plan = `Produzindo “${esc(working.title)}”${working.progress ? `: ${esc(working.progress.toLowerCase())}` : ""}.`;
+  else if (auto && waiting.length >= S.settings.max_waiting) plan = "Pausado até você decidir sobre os vídeos que estão esperando.";
+  else if (auto) plan = `No piloto automático: ${plural(S.settings.shorts_per_day, "Short", "Shorts")} por dia e ${plural(S.settings.longs_per_week, "vídeo longo", "vídeos longos")} por semana.`;
+  else plan = "Nada em produção. Escolha um tema, ou ligue o piloto automático.";
+
+  const team = (id) => {
+    const busy = S.busy[id];
+    const rest = S.last[id] ? `Última vez ${when(S.last[id])}.` : "";
+    const button = { pesquisa: "Buscar agora", codigo: "Verificar agora" }[id];
+    return `<section class="team ${busy ? "on" : ""}"><b>${S.teams[id]}</b><span class="state">${busy ? "Trabalhando" : "Livre"}</span>
+      <span class="now">${busy ? esc(upper(busy)) + "." : JOBS[id] + " " + rest}</span>
+      ${button ? `<button data-ask="${id}" ${busy ? "disabled" : ""}>${button}</button>` : ""}</section>`;
+  };
+  return `${notices()}<div class="head"><h1>Painel</h1></div>
+    <section class="boss ${working ? "on" : ""}"><h3>Gestor</h3><p>${plan}${queued ? ` ${queued} na fila.` : ""}</p>${working ? steps(working) : ""}</section>
+    <div class="org">${Object.keys(JOBS).map(team).join("")}</div>
+    ${waiting.length ? `<h2>Esperando sua decisão</h2><div class="cards">${waiting.map(card).join("")}</div>` : ""}
+    <h2>O que aconteceu</h2>${S.events.length ? `<ol class="feed">${S.events.slice(0, 25).map((e) =>
+      `<li><time>${new Date(e.ts * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</time>
+       <b>${esc(S.teams[e.team] || e.team)}</b><span class="${["ok", "erro", "aviso"].includes(e.level) ? e.level : ""}">${esc(e.message)}</span></li>`).join("")}</ol>`
+      : `<p class="soft">As equipes ainda não começaram.</p>`}`;
+}
+
+function temas() {
+  const sources = Object.entries(S.sources);
+  return `${notices()}<div class="head"><div><h1>Temas</h1><p class="soft">O que a Pesquisa achou, do mais promissor para o menos.</p></div>
+    <button data-ask="pesquisa" ${S.busy.pesquisa ? "disabled" : ""}>${S.busy.pesquisa ? "Pesquisando…" : "Buscar agora"}</button></div>
+    <form class="ask" id="own-topic"><input name="title" aria-label="Seu tema" placeholder="Ou escreva um tema seu, como: a Guerra do Contestado" required minlength="5">
+      <select name="kind" aria-label="Formato"><option value="short">Short</option><option value="long">Vídeo longo</option></select><button>Criar vídeo</button></form>
+    ${S.topics.length ? `<ul class="list">${S.topics.map((t) => `<li class="item"><span class="score" title="Nota do tema, de 0 a 10">${grade(t.score.toFixed(1))}</span>
+      <div><h3>${esc(t.title)}</h3><p>${esc(t.data.angle)}</p>${t.data.why_now ? `<p class="soft small">Por que agora: ${esc(t.data.why_now)}</p>` : ""}
+      ${(t.data.evidence || []).length ? `<div class="links">${t.data.evidence.map((e) =>
+        `<a href="${link(e.url)}" target="_blank" rel="noopener">${esc(e.source)}: ${esc(e.text)}</a>`).join("")}</div>` : ""}</div>
+      <div class="row"><button class="${t.format === "short" ? "main" : ""}" data-topic="${t.id}" data-kind="short">Short</button>
+      <button class="${t.format === "long" ? "main" : ""}" data-topic="${t.id}" data-kind="long">Vídeo longo</button>
+      <button class="quiet" data-topic="${t.id}" data-kind="discard">Descartar</button></div></li>`).join("")}</ul>`
+      : `<p class="soft">Nenhum tema ainda. Clique em “Buscar agora” para a Pesquisa procurar.</p>`}
+    ${sources.length ? `<h2>Fontes consultadas</h2><ul class="list small">${sources.map(([name, state]) =>
+      `<li><b>${esc(name)}</b>: <span class="${state === "ok" ? "ok" : "soft"}">${state === "ok" ? "respondeu" : esc(state)}</span></li>`).join("")}</ul>` : ""}`;
+}
+
+function card(v) {
+  const [label, tone] = STATUS[v.status];
+  return `<button class="card" data-video="${v.id}"><span class="shot" style="padding:0;${v.has_thumb ? `background-image:url(/media/${v.id}/thumb.jpg?${v.updated | 0})` : ""}">${v.has_thumb ? "" : "Sem imagem ainda"}</span>
+    <span><b>${esc(v.title)}</b><span class="small ${tone}">${label}${v.status === "working" && v.progress ? `: ${esc(v.progress.toLowerCase())}` : ""}</span>
+    <span class="small soft">${kindName(v.kind)}${v.duration ? `, ${clock(v.duration)}` : ""}${v.score != null ? `, nota ${grade(v.score)}` : ""}</span></span></button>`;
+}
+
+function videos() {
+  const groups = [["Esperando sua decisão", ["waiting"]], ["Em andamento", ["working", "queued", "uploading"]],
+    ["Precisam de atenção", ["failed"]], ["Aprovados, prontos para enviar", ["approved"]], ["No YouTube", ["published"]],
+    ["Descartados e cancelados", ["rejected", "cancelled"]]];
+  const html = groups.map(([name, list]) => {
+    const found = S.videos.filter((v) => list.includes(v.status));
+    return found.length ? `<h2>${name}</h2><div class="cards">${found.map(card).join("")}</div>` : "";
+  }).join("");
+  return `${notices()}<div class="head"><div><h1>Vídeos</h1><p class="soft">Nada vai para o YouTube sem a sua aprovação.</p></div></div>
+    ${html || `<p class="soft">Nenhum vídeo ainda. Escolha um tema na aba Temas para começar.</p>`}`;
+}
+
+function codigo() {
+  return `<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Ela sugere a correção, mas não muda o programa sozinha.</p></div>
+    <button data-ask="codigo" ${S.busy.codigo ? "disabled" : ""}>${S.busy.codigo ? "Verificando…" : "Verificar agora"}</button></div>
+    ${S.issues.length ? `<ul class="list">${S.issues.map((i) => `<li class="item"><span class="small ${SEVERITY[i.severity][1]}" style="width:44px">${SEVERITY[i.severity][0]}</span>
+      <div><h3>${esc(i.title)}</h3>${i.suggestion ? `<p class="script">${esc(i.suggestion)}</p>` : ""}
+      <details data-key="i${i.id}"><summary class="small">Detalhes técnicos</summary><p class="small soft">${esc(i.source)}${i.file ? `, ${esc(i.file)}` : ""}, visto ${when(i.last_seen)}</p><pre>${esc(i.detail)}</pre></details></div>
+      <div class="row"><button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`
+      : `<p>${S.last.codigo ? `Tudo certo na última verificação, ${when(S.last.codigo)}.` : "A primeira verificação ainda não terminou."}</p>`}`;
+}
+
+function ajustes() {
+  const c = S.config, s = S.settings, y = S.youtube;
+  const num = (name, label, value, min, max, hint = "") => `<label class="field">${label}<input type="number" name="${name}" value="${esc(value)}" min="${min}" max="${max}" required>${hint ? `<small>${hint}</small>` : ""}</label>`;
+  const voices = { "pt-BR-AntonioNeural": "Antônio", "pt-BR-FranciscaNeural": "Francisca", "pt-BR-ThalitaMultilingualNeural": "Thalita" };
+  if (c.voice && !voices[c.voice]) voices[c.voice] = c.voice;
+  const privacy = { private: "privado, para você publicar no YouTube Studio", unlisted: "não listado", public: "público" }[c.privacy] || c.privacy;
+  return `<div class="head"><h1>Ajustes</h1></div>
+  <form id="keys-form"><fieldset><legend>Chaves gratuitas</legend>
+    <label class="field">Gemini<input name="gemini" type="password" autocomplete="off" placeholder="${S.keys.gemini ? "Já configurada. Cole outra para trocar." : "Cole a chave aqui"}">
+      <small>Escreve, pesquisa e revisa. Crie em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</small></label>
+    <label class="field">YouTube Data API<input name="youtube_api" type="password" autocomplete="off" placeholder="${S.keys.youtube_api ? "Já configurada. Cole outra para trocar." : "Opcional"}">
+      <small>Deixa a Pesquisa ver os vídeos do nicho que mais crescem. Crie em <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">console.cloud.google.com</a>, com a YouTube Data API v3 ativada.</small></label>
+    <div><button class="main">Salvar chaves</button></div></fieldset></form>
+  <fieldset><legend>Canal no YouTube</legend>
+    <p>${y.connected ? `<span class="ok">Conectado.</span> Vídeos aprovados sobem como ${esc(privacy)}.` : y.secret ? "Falta entrar com a conta do canal." : "Sem conexão, os vídeos aprovados ficam na pasta para você enviar à mão."}</p>
+    ${y.secret ? "" : `<label class="field">Arquivo client_secret.json<input type="file" id="secret" accept=".json,application/json"><small>O passo 5 do GUIA_PTBR.md mostra como criar.</small></label>`}
+    ${y.secret ? `<div><button data-connect ${y.connecting ? "disabled" : ""}>${y.connecting ? "Termine o login no navegador…" : y.connected ? "Conectar de novo" : "Conectar o YouTube"}</button></div>` : ""}</fieldset>
+  <form id="settings-form"><fieldset><legend>Ritmo do piloto automático</legend><div class="pair">
+      ${num("shorts_per_day", "Shorts por dia", s.shorts_per_day, 0, 3)}${num("longs_per_week", "Vídeos longos por semana", s.longs_per_week, 0, 7)}
+      ${num("max_waiting", "Pausar com quantos esperando", s.max_waiting, 1, 20)}${num("research_hours", "Pesquisar a cada (horas)", s.research_hours, 1, 72)}
+      ${num("code_hours", "Verificar o código a cada (horas)", s.code_hours, 1, 168)}</div></fieldset>
+    ${S.config_error ? "" : `<fieldset><legend>Estilo do canal</legend>
+      <label class="field">Nicho<textarea name="niche" required>${esc(c.niche)}</textarea></label>
+      <label class="field">Jeito do narrador<textarea name="persona" required>${esc(c.persona)}</textarea></label>
+      <div class="pair"><label class="field">Voz<select name="voice">${Object.entries(voices).map(([id, n]) => `<option value="${esc(id)}" ${id === c.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+      ${num("short_seconds", "Duração do Short (segundos)", c.short_seconds, 20, 170)}${num("long_items", "Histórias no vídeo longo", c.long_items, 3, 15)}
+      ${num("long_item_words", "Palavras por história", c.long_item_words, 60, 400, `Dá cerca de ${Math.round((c.long_items * c.long_item_words + 80) / 150)} min por vídeo.`)}</div></fieldset>`}
+    <div><button class="main">Salvar ajustes</button></div></form>`;
+}
+
+const SCREENS = { painel, temas, videos, codigo, ajustes };
+
+function draw(force) {
+  if (!S) return;
+  document.querySelectorAll("nav [data-view]").forEach((b) =>
+    b.dataset.view === view ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  const waiting = S.videos.filter((v) => v.status === "waiting").length;
+  $("#n-temas").textContent = S.topics.length || "";
+  $("#n-videos").textContent = waiting || "";
+  $("#n-codigo").textContent = S.issues.length || "";
+  $("#autopilot").checked = S.settings.autopilot;
+  document.title = waiting ? `(${waiting}) Canal Dark` : "Canal Dark";
+  const main = $("#view");
+  const html = SCREENS[view]();
+  if (!force) {
+    if (html === shown) return;
+    // never redraw a form under someone's fingers
+    if (main.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) return;
+    if (view === "ajustes" && main.dataset.dirty) return;
+    if (view === "temas" && main.querySelector("[name=title]")?.value) return;
+  }
+  const open = [...main.querySelectorAll("details[open]")].map((d) => d.dataset.key);
+  const top = force ? 0 : main.scrollTop;
+  main.innerHTML = shown = html;
+  delete main.dataset.dirty;
+  open.forEach((k) => main.querySelector(`details[data-key="${k}"]`)?.setAttribute("open", ""));
+  main.scrollTop = top;
+}
+
+function problemList(title, review) {
+  if (!review) return "";
+  const tone = review.passed ? "ok" : "bad";
+  return `<h2>${title}: <span class="${tone}">nota ${grade(review.score)}</span></h2>${review.summary ? `<p>${esc(review.summary)}</p>` : ""}
+    ${review.notes.map((n) => `<p class="aviso small">${esc(n)}</p>`).join("")}
+    ${review.problems.length ? `<ul class="problems">${review.problems.map((p) => `<li><b class="${SEVERITY[p.severity][1]}">${SEVERITY[p.severity][0]}.</b> ${esc(p.problem)}
+      ${p.quote ? `<q>${esc(p.quote)}</q>` : ""}${p.fix ? `<br><span class="soft">Sugestão: ${esc(p.fix)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="soft">Nenhum erro encontrado.</p>`}`;
+}
+
+async function openVideo(id) {
+  const res = await fetch(`/api/videos/${id}`);
+  if (!res.ok) return toast("Esse vídeo não existe mais.");
+  const v = await res.json();
+  detail = { id, updated: v.updated };
+  const [label, tone] = STATUS[v.status];
+  const b = (action, text, cls = "") => `<button class="${cls}" data-act="${action}">${text}</button>`;
+  const buttons = {
+    waiting: b("approve", S.youtube.connected ? "Aprovar e enviar ao YouTube" : "Aprovar", "main") + b("rebuild", "Montar de novo") + b("reject", "Descartar", "quiet"),
+    approved: b("publish", "Enviar ao YouTube", "main") + b("reject", "Descartar", "quiet"),
+    failed: b("retry", "Continuar de onde parou", "main") + b("reject", "Descartar", "quiet"),
+    cancelled: b("retry", "Continuar de onde parou", "main") + b("reject", "Descartar", "quiet"),
+    queued: b("cancel", "Cancelar"), working: b("cancel", "Cancelar"),
+  }[v.status] || "";
+  const canRevise = ["waiting", "approved", "rejected"].includes(v.status) && v.script;
+  const box = $("#detail");
+  box.innerHTML = `<div class="head"><div><h1>${esc(v.title)}</h1><p><span class="${tone}">${label}</span> <span class="soft">${kindName(v.kind)}${v.duration ? `, ${clock(v.duration)}` : ""}</span></p></div>
+      <button class="quiet" data-act="close">Fechar</button></div>
+    ${v.error ? `<div class="notice"><p>${esc(v.error)}</p></div>` : ""}
+    <div class="detail ${v.kind === "long" || !v.has_file ? "wide" : ""}"><div>${v.has_file ? `<video controls preload="metadata" src="/media/${id}/video.mp4?${v.updated | 0}"></video>` : ""}
+      ${v.status === "working" ? steps(v) : ""}<div class="row" style="margin-top:14px">${buttons}${v.has_file ? b("folder", "Abrir pasta") : ""}
+      ${v.url ? `<a class="button" href="${link(v.url)}" target="_blank" rel="noopener">Ver no YouTube</a>` : ""}</div></div>
+    <div>${canRevise ? `<form id="revise"><label class="field">Pedir mudanças<textarea name="wish" required placeholder="Ex.: o começo está lento, conte a história do ponto de vista do soldado"></textarea></label><div><button>Refazer com esse pedido</button></div></form>` : ""}
+      ${problemList("Vídeo", v.video_review)}${problemList("Roteiro", v.script_review)}
+      ${v.script ? `<details><summary>Roteiro completo</summary><p class="script">${esc(v.script)}</p></details>
+      <details><summary>Descrição e tags</summary><p class="script">${esc(v.description)}</p><p class="soft small">${v.tags.map(esc).join(", ")}</p></details>` : ""}
+      ${v.links.length ? `<details><summary>Fontes dos fatos</summary><div class="links">${v.links.map((l) => `<a href="${link(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>`).join("")}</div></details>` : ""}
+      ${!v.script && !v.links.length && v.angle ? `<p>${esc(v.angle)}</p>` : ""}</div></div>`;
+  if (!box.open) box.showModal();
+}
+
+async function refresh() {
+  try {
+    S = await (await fetch("/api/state")).json();
+  } catch {
+    if (S) toast("O app foi fechado. Abra de novo pelo ABRIR_APP.");
+    return;
+  }
+  draw();
+  const current = detail && S.videos.find((v) => v.id === detail.id);
+  // refresh the open video when it changes, unless the person is watching or typing
+  if (current && current.updated !== detail.updated && !$("#detail textarea")?.value) {
+    const player = $("#detail video");
+    if (!player || player.paused) openVideo(detail.id);
+  }
+}
+
+/* ---------- actions ---------- */
+const DONE = { approve: "Aprovado", publish: "Enviando ao YouTube", reject: "Descartado", retry: "De volta à fila", cancel: "Cancelando", folder: "" };
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const d = b.dataset;
+  if (d.view || d.go) { view = d.view || d.go; draw(true); $("#view").focus(); }
+  else if (d.video) openVideo(+d.video);
+  else if (d.ask) post(`ask/${d.ask}`, {}, "Pedido entregue à equipe");
+  else if (d.topic) post(`topics/${d.topic}/${d.kind}`, {}, d.kind === "discard" ? "Tema descartado" : "Entrou na fila de produção");
+  else if (d.ignore) post(`issues/${d.ignore}/ignore`, {}, "Não vou mais avisar sobre isso");
+  else if (d.copy) {
+    const i = S.issues.find((x) => x.id === +d.copy);
+    const text = `Corrija este problema no faceless-video-engine:\n\n${i.title}\nArquivo: ${i.file || "não identificado"}\n\n${i.detail}\n\nSugestão da equipe de código: ${i.suggestion}`;
+    navigator.clipboard.writeText(text).then(() => toast("Copiado. Cole na conversa com o Claude."), () => toast("Não consegui copiar. Selecione o texto em Detalhes técnicos."));
+  } else if ("connect" in d) post("youtube/connect", {}, "Entre com a conta do canal na janela do navegador");
+  else if (d.act === "close") $("#detail").close();
+  else if (d.act) {
+    const id = detail.id;
+    const ok = d.act === "rebuild" ? await post(`videos/${id}/revise`, {}, "De volta à fila para montar de novo")
+      : await post(`videos/${id}/${d.act}`, {}, DONE[d.act]);
+    if (ok && ["reject", "rebuild"].includes(d.act)) $("#detail").close();
+    else if (ok && d.act !== "folder") openVideo(id);
+  }
+});
+
+document.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const data = Object.fromEntries(new FormData(form));
+  if (form.id === "own-topic" && await post("topics", data, "Entrou na fila de produção")) { form.reset(); draw(true); }
+  if (form.id === "keys-form" && await post("keys", data, "Chaves salvas")) draw(true);
+  if (form.id === "settings-form" && await post("settings", data, "Ajustes salvos")) draw(true);
+  if (form.id === "revise" && await post(`videos/${detail.id}/revise`, data, "A Criação vai refazer com o seu pedido")) $("#detail").close();
+});
+
+document.addEventListener("input", (e) => { if ($("#view").contains(e.target)) $("#view").dataset.dirty = "1"; });
+document.addEventListener("change", async (e) => {
+  if (e.target.id === "autopilot") post("settings", { autopilot: e.target.checked });
+  if (e.target.id === "secret" && e.target.files[0]) {
+    try {
+      if (await post("youtube/secret", JSON.parse(await e.target.files[0].text()), "Arquivo salvo")) draw(true);
+    } catch { toast("Esse arquivo não é um JSON válido."); }
+  }
+});
+$("#detail").addEventListener("close", () => { $("#detail").innerHTML = ""; detail = null; });
+
+refresh();
+setInterval(refresh, 2000);

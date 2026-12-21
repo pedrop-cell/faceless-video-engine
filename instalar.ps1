@@ -87,11 +87,21 @@ if (-not (Test-Path $cfgFile)) {
 } else { Write-Host "config.json já existe; mantido como está." }
 
 Write-Host ""
+# atalho na área de trabalho para o app visual
+try {
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut((Join-Path $desktop "Canal Dark.lnk"))
+    $link.TargetPath = Join-Path $root "ABRIR_APP.bat"
+    $link.WorkingDirectory = $root
+    $link.WindowStyle = 7
+    $link.IconLocation = (Join-Path $root "web\icon.ico")
+    $link.Save()
+    Write-Host "Atalho 'Canal Dark' criado na área de trabalho."
+} catch { Write-Host "Não consegui criar o atalho. Abra o app pelo ABRIR_APP.bat." }
+
 Write-Host "Instalação concluída." -ForegroundColor Green
-$ans = Read-Host "Gerar agora um Short de teste, sem subir para o YouTube? (s/n)"
+$ans = Read-Host "Abrir o app agora? (s/n)"
 if ($ans -match "^[sSyY]") {
-    & $pyExe @pyArgs run_daily.py --no-upload
-    Write-Host ""
-    Write-Host "Pronto. O vídeo está na pasta output." -ForegroundColor Green
-    Start-Process (Join-Path $root "output") -ErrorAction SilentlyContinue
+    & $pyExe @pyArgs app.py --detach
 }

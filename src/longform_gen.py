@@ -100,7 +100,18 @@ def save_history_entry(entry: dict) -> None:
     HISTORY_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
 
-def generate_longform_plan(config: dict) -> dict:
+def mark_uploaded(file_name: str | None, url: str) -> None:
+    """Record the YouTube link of a video built earlier with --no-upload. Its date
+    becomes the upload date, which is what the analytics loop measures from."""
+    history = load_history()
+    for entry in history:
+        if file_name and entry.get("file") == file_name:
+            entry["url"] = url
+            entry["date"] = date.today().isoformat()
+    HISTORY_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
+
+
+def generate_longform_plan(config: dict, forced_theme: str | None = None) -> dict:
     lf = config.get("longform", {})
     items_count = int(lf.get("items_count", 8))
     recent = [h["theme"] for h in load_history()[-40:]]
@@ -140,6 +151,8 @@ def generate_longform_plan(config: dict) -> dict:
         playlists=", ".join(config.get("playlists", ["Mind Facts"])),
         **ed,
     ) + language_block(config)
+    if forced_theme:
+        prompt += f"\n\nOverride: the countdown theme MUST be about: {forced_theme}"
     plan = llm.generate_json(prompt, config, model=llm.quality_model(config))
     for key in ("theme", "title", "description", "tags", "thumbnail_text",
                 "intro", "items", "outro"):

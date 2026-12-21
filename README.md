@@ -72,6 +72,16 @@ The parts that matter when nobody is watching:
 
 ---
 
+## Desktop app: a team of agents
+
+`python app.py` (or `ABRIR_APP.bat` on Windows) opens a local app, in Portuguese, where a manager
+delegates each step to a team: **research** (trending topics in the niche, with sources),
+**creation** (natural script, then the render), **review** (fact check, language, black frames,
+silence, wrong pictures) and **code** (tests, error logs, bug reports). Finished videos wait for a
+person: nothing is uploaded without approval. It wraps the same pipeline as the commands below.
+The code lives in `app.py`, `team/` and `web/`; tests run offline with
+`python -m unittest discover -s tests -t .`
+
 ## Setup
 
 Needs **Python 3.11+** and **ffmpeg** on PATH. **Node.js 18+** is recommended for the
@@ -172,6 +182,7 @@ engine falls back to sensible defaults.
 | `src/assemble.py`, `src/remotion_render.py` | Final render: Remotion first, ffmpeg fallback |
 | `remotion/` | Remotion project (React compositions for captions, transitions, hook card) |
 | `src/upload.py`, `src/analytics.py` | YouTube upload and the retention feedback loop |
+| `app.py`, `team/`, `web/` | The desktop app and its agent team |
 | `config.json` | Everything channel-specific |
 | `data/` | History (prevents repeats) and cached analytics |
 

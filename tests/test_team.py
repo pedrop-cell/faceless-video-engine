@@ -1,0 +1,293 @@
+"""Offline tests of the agent team: no network, no keys, no real data touched.
+Run with:  python -m unittest discover -s tests -t ."""
+import json
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+import app as app_module
+from src import llm, script_gen
+from team import common, creation, guard, manager, research, review
+from team.store import Store
+
+CONFIG = json.loads(common.CONFIG_EXAMPLE.read_text(encoding="utf-8-sig"))
+CTA = CONFIG["editorial"]["cta"]
+GOOD = review.report([])
+BAD = review.report([review.problem("grave", "fato", "Data errada")])
+
+
+def short_plan(script="Uma história real. Ela aconteceu em 1518."):
+    return {"topic": "t", "title": "Título", "script": f"{script} {CTA}", "tags": [], "description": ""}
+
+
+def long_plan():
+    part = {"script": "Uma frase com cinco palavras."}
+    return {"title": "T", "intro": dict(part), "items": [dict(part, name="A"), dict(part, name="B")],
+            "outro": {"script": f"Fim. {CTA}"}}
+
+
+class ProductionTest(unittest.TestCase):
+    """The Gestor taking one video through every team."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.boss = manager.Manager(self.store)
+        self.builds = 0
+        patches = [
+            mock.patch.object(manager, "load_config", lambda: CONFIG),
+            mock.patch.object(manager, "log_error", lambda where: "erro de teste"),
+            mock.patch.object(research, "dossier", lambda *a: {"text": "fatos", "links": []}),
+            mock.patch.object(creation, "write_plan", lambda v, c: short_plan()),
+            mock.patch.object(creation, "naturalize", lambda plan, *a: {**plan, "fixed": True}),
+            mock.patch.object(creation, "produce", self.produce),
+            mock.patch.object(review, "review_script", lambda v, c: GOOD),
+            mock.patch.object(review, "review_video", lambda v, c: GOOD),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def produce(self, video, on_line, cancelled):
+        self.builds += 1
+        return {"file": "x.mp4", "plan": video["data"]["plan"], "visuals": {}}
+
+    def run_one(self, **data):
+        video_id = self.boss.order("short", "tema", **data)
+        self.boss._production_loop()
+        return self.store.video(video_id)
+
+    def test_happy_path_stops_at_the_person(self):
+        video = self.run_one()
+        self.assertEqual((video["status"], self.builds), ("waiting", 1))
+        self.assertEqual(self.boss.busy, {})
+
+    def test_bad_script_is_corrected_before_building(self):
+        verdicts = iter([BAD, GOOD])
+        with mock.patch.object(review, "review_script", lambda v, c: next(verdicts)):
+            video = self.run_one()
+        self.assertTrue(video["data"]["plan"]["fixed"])
+        self.assertEqual((video["status"], self.builds), ("waiting", 1))
+
+    def test_hopeless_script_and_video_still_end_with_the_person(self):
+        with mock.patch.object(review, "review_script", lambda v, c: BAD), \
+                mock.patch.object(review, "review_video", lambda v, c: BAD):
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds), ("waiting", manager.MAX_BUILDS))
+        self.assertFalse(video["data"]["video_review"]["passed"])
+
+    def test_failure_then_retry_keeps_finished_steps(self):
+        with mock.patch.object(creation, "produce", side_effect=RuntimeError("sem internet")):
+            video = self.run_one()
+        self.assertEqual(video["status"], "failed")
+        self.assertTrue(self.boss.retry(video["id"]))
+        with mock.patch.object(creation, "write_plan", side_effect=AssertionError("roteiro refeito")):
+            self.boss._production_loop()
+        self.assertEqual(self.store.video(video["id"])["status"], "waiting")
+
+    def test_requested_changes_rewrite_and_rebuild(self):
+        video = self.run_one()
+        self.assertTrue(self.boss.revise(video["id"], "mais humor"))
+        self.boss._production_loop()
+        video = self.store.video(video["id"])
+        self.assertTrue(video["data"]["plan"]["fixed"])
+        self.assertNotIn("feedback", video["data"])
+        self.assertEqual((video["status"], self.builds), ("waiting", 2))
+
+    def test_cancel_while_working(self):
+        def cancelled_build(video, on_line, cancelled):
+            self.boss.cancel(video["id"])
+            self.assertTrue(cancelled.is_set())
+            raise creation.Cancelled()
+        with mock.patch.object(creation, "produce", cancelled_build):
+            self.assertEqual(self.run_one()["status"], "cancelled")
+
+    def test_restart_resumes_work_but_never_resends_an_upload(self):
+        a, b = self.boss.order("short", "a"), self.boss.order("short", "b")
+        self.store.update_video(a, status="working")
+        self.store.update_video(b, status="uploading")
+        manager.Manager(self.store)
+        self.assertEqual(self.store.video(a)["status"], "queued")
+        self.assertEqual(self.store.video(b)["status"], "approved")
+
+    def test_approval_uploads_exactly_once(self):
+        video = self.run_one()
+        sent = []
+
+        def upload_video(*args, **kwargs):
+            sent.append(1)
+            return "https://www.youtube.com/shorts/x"
+        with mock.patch.object(manager, "upload") as up, mock.patch.object(script_gen, "mark_uploaded"):
+            up.TOKEN_FILE.exists.return_value = True
+            up.upload_video = upload_video
+            self.assertTrue(self.boss.approve(video["id"]))
+            self.assertFalse(self.boss.approve(video["id"]))
+            self.assertFalse(self.boss.publish(video["id"]))
+            for _ in range(100):
+                if self.store.video(video["id"])["status"] == "published":
+                    break
+                time.sleep(0.02)
+        self.assertEqual((self.store.video(video["id"])["status"], len(sent)), ("published", 1))
+
+    def test_autopilot_respects_quota_and_review_queue(self):
+        for fmt, score in (("short", 9), ("short", 5), ("long", 7)):
+            self.store.add_topic(f"{fmt} {score}", fmt, score, {})
+        with mock.patch.object(manager, "has_key", lambda: True):
+            self.assertIsNone(self.boss.autopilot_choice())  # off by default
+            self.store.set("settings", {"autopilot": True})
+            kinds = []
+            while (choice := self.boss.autopilot_choice()):
+                kinds.append(choice[1])
+                self.boss.order_topic(*choice, origin="auto")
+            self.assertEqual(kinds, ["long", "short"])
+            self.assertEqual(self.store.topics()[0]["score"], 5)
+            self.store.set("settings", {"autopilot": True, "shorts_per_day": 3, "max_waiting": 1})
+            self.assertIsNotNone(self.boss.autopilot_choice())
+            self.store.update_video(1, status="waiting")
+            self.assertIsNone(self.boss.autopilot_choice())
+
+
+class ResearchTest(unittest.TestCase):
+    def test_repeats_are_recognised(self):
+        used = ["A epidemia de dança de 1518 em Estrasburgo"]
+        self.assertTrue(research.is_repeat("Epidemia de dança em Estrasburgo, 1518", used))
+        self.assertFalse(research.is_repeat("A Revolta da Vacina no Rio de Janeiro", used))
+
+    def test_links_come_from_signals_and_no_signal_means_low_trend(self):
+        store = Store(":memory:")
+        signals = [{"source": "Google Trends", "text": "filme novo", "url": "https://a", "weight": 1}]
+        answer = {"topics": [
+            {"title": "Tesouro inca escondido", "format": "short", "trend": 10, "niche": 10, "curiosity": 10, "signals": [1, 99]},
+            {"title": "Oito invenções acidentais", "format": "long", "trend": 10, "niche": 10, "curiosity": 10, "signals": []}]}
+        with mock.patch.object(research.sources, "gather", lambda c: (list(signals), {"Google Trends": "ok"})), \
+                mock.patch.object(llm, "search_web", side_effect=RuntimeError), \
+                mock.patch.object(script_gen, "load_history", lambda: []), \
+                mock.patch.object(llm, "generate_json", lambda *a, **k: answer):
+            self.assertEqual(research.run(store, CONFIG), 2)
+            self.assertEqual(research.run(store, CONFIG), 0)  # same ideas again: nothing new
+        first, second = store.topics()
+        self.assertEqual([e["url"] for e in first["data"]["evidence"]], ["https://a"])
+        self.assertEqual((first["score"], second["data"]["scores"]["trend"]), (10.0, 3.0))
+
+
+class ScriptTest(unittest.TestCase):
+    def rewrite(self, plan, blocks):
+        with mock.patch.object(llm, "generate_json", lambda *a, **k: {"blocks": blocks}):
+            return creation.naturalize(plan, CONFIG)
+
+    def test_rewrite_keeps_structure_and_call_to_action(self):
+        new = self.rewrite(long_plan(), ["Um dois três quatro cinco."] * 3 + ["Acabou por hoje, até a próxima história do canal."])
+        self.assertEqual(new["items"][1]["script"], "Um dois três quatro cinco.")
+        self.assertTrue(new["outro"]["script"].endswith(CTA))
+
+    def test_broken_rewrite_is_refused(self):
+        plan = long_plan()
+        self.assertEqual(self.rewrite(plan, ["só um bloco"]), plan)
+        self.assertEqual(self.rewrite(plan, ["curto", "curto", "curto", "curto"]), plan)
+
+    def test_verdict_is_computed_from_problems(self):
+        self.assertFalse(BAD["passed"])
+        self.assertTrue(review.report([review.problem("leve", "x", "y")])["passed"])
+
+    def test_visual_count_from_engine_log(self):
+        count = creation.count_visuals(["  Archive image: 'a'", "  Archive image failed for 'b': x",
+                                        "  Reusing an earlier image for 'b'"])
+        self.assertEqual((count["arquivo"], count["repetida"], count["vazia"]), (1, 1, 0))
+
+
+class GuardTest(unittest.TestCase):
+    def test_same_failure_is_one_issue_and_old_ones_are_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = ('[{}] FAILED:\nTraceback (most recent call last):\n  File "' + str(common.ROOT / "src" / "tts.py")
+                     + '", line 5, in x\nRuntimeError: falha no trecho {}\n')
+            (Path(tmp) / "2026-01.log").write_text(
+                entry.format("2026-01-10 10:00:00", 1) + entry.format("2026-01-10 11:00:00", 2)
+                + entry.format("2025-12-01 11:00:00", 3).replace("Runtime", "Value"), encoding="utf-8")
+            with mock.patch.object(guard, "LOG_DIR", Path(tmp)):
+                found = guard.log_errors(datetime(2026, 1, 11))
+        self.assertEqual([(f[3], f[4]) for f in found], [("src/tts.py", 5)])
+
+    def test_fixed_issues_close_and_ignored_stay_ignored(self):
+        store = Store(":memory:")
+        self.assertTrue(store.report_issue("a", "s", "grave", "A"))
+        self.assertFalse(store.report_issue("a", "s", "grave", "A"))
+        store.resolve_missing("s", set())
+        self.assertEqual(store.issues(), [])
+        self.assertTrue(store.report_issue("a", "s", "grave", "A"))
+        store.set_issue_status(1, "ignored")
+        store.report_issue("a", "s", "grave", "A")
+        self.assertEqual(store.issues(), [])
+
+    def test_invented_bugs_are_dropped(self):
+        store = Store(":memory:")
+        with tempfile.TemporaryDirectory(dir=common.ROOT / "tests") as tmp:
+            file = Path(tmp) / "x.py"
+            file.write_text("value = compute()\n" * 20, encoding="utf-8")
+            answer = {"bugs": [{"line": "value = compute()", "title": "real"},
+                               {"line": "not in the file()", "title": "inventado"}]}
+            with mock.patch.object(guard, "_files", lambda: [file]), \
+                    mock.patch.object(llm, "generate_json", lambda *a, **k: answer):
+                self.assertEqual(guard.review_next_file(store, CONFIG)[1], 1)
+                self.assertIsNone(guard.review_next_file(store, CONFIG))  # unchanged: not read again
+
+
+class LlmTest(unittest.TestCase):
+    def test_key_stays_out_of_urls_and_refusals_are_not_retried(self):
+        reply = mock.Mock(status_code=400, text="API key not valid")
+        with mock.patch.dict("os.environ", GEMINI_API_KEY="AIzaSecret"), \
+                mock.patch.object(llm.requests, "post", return_value=reply) as post, \
+                mock.patch.object(llm.time, "sleep"), mock.patch.object(llm, "_pollinations", lambda p: "ok"):
+            self.assertEqual(llm.generate("oi", CONFIG), "ok")
+        self.assertNotIn("AIzaSecret", str([c.args for c in post.call_args_list]))
+        models = [c.args[0] for c in post.call_args_list]
+        self.assertEqual(len(models), len(set(models)))
+
+
+class AppTest(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.boss = manager.Manager(self.store)
+        self.web = app_module.create_app(self.store, self.boss).test_client()
+        self.headers = {"X-App": app_module.APP_ID}
+
+    def test_other_sites_cannot_drive_the_app(self):
+        self.assertEqual(self.web.post("/api/ask/codigo").status_code, 403)
+        self.assertEqual(self.web.get("/api/state", headers={"Host": "evil.example"}).status_code, 403)
+        self.assertEqual(self.web.post("/api/ask/codigo", headers=self.headers).status_code, 200)
+
+    def test_topic_becomes_one_video_even_with_a_double_click(self):
+        topic = self.store.add_topic("A Revolta da Vacina", "short", 8, {"angle": "x"})
+        path = f"/api/topics/{topic}/short"
+        self.assertEqual(self.web.post(path, headers=self.headers).status_code, 200)
+        self.assertEqual(self.web.post(path, headers=self.headers).status_code, 409)
+        self.assertEqual(len(self.web.get("/api/state").json["videos"]), 1)
+
+    def test_settings_are_limited(self):
+        with mock.patch.object(common, "update_config") as update:
+            self.web.post("/api/settings", headers=self.headers, json={"shorts_per_day": "50"})
+            self.assertEqual(self.store.settings()["shorts_per_day"], 3)
+            bad = self.web.post("/api/settings", headers=self.headers, json={"short_seconds": "9999"})
+            self.assertEqual(bad.status_code, 400)
+            update.assert_not_called()
+
+    def test_state_never_contains_keys(self):
+        with mock.patch.dict("os.environ", GEMINI_API_KEY="AIzaSecret"):
+            self.store.event("gestor", "erro com AIzaSecret")
+            self.assertNotIn("AIzaSecret", self.web.get("/api/state").text)
+
+
+class StoreTest(unittest.TestCase):
+    def test_parallel_updates_do_not_lose_data(self):
+        store = Store(":memory:")
+        video_id = store.add_video("short", "t", "manual", {})
+        threads = [threading.Thread(target=store.update_video, args=(video_id, {f"k{i}": i})) for i in range(20)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(len(store.video(video_id)["data"]), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()
