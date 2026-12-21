@@ -18,6 +18,8 @@ from .common import CONFIG_FILE, LOG_DIR, ROOT, load_config, python_exe, run
 from .store import Store
 
 LOG_WINDOW = timedelta(days=3)
+# the internet dropping is not a problem in the code; the video that stopped says so itself
+OFFLINE = re.compile(r"ClientConnect\w*Error|VoiceUnavailable|NameResolutionError|getaddrinfo failed")
 
 EXPLAIN_PROMPT = """Um programa em Python que gera vídeos registrou este erro:
 {error}
@@ -179,6 +181,8 @@ def log_errors(now: datetime | None = None) -> list:
                       if str(ROOT) in f and "site-packages" not in f]
             errors = [ln for ln in entry.splitlines() if re.match(r"[\w.]+(Error|Exception|Exit|Expired)\b", ln)]
             last = errors[-1] if errors else entry.strip().splitlines()[-1]
+            if OFFLINE.search(last):
+                continue
             file, line = frames[-1] if frames else ("", "0")
             name = os.path.relpath(file, ROOT).replace("\\", "/") if file else ""
             # digits change on every run (ids, timestamps): they are not part of the bug

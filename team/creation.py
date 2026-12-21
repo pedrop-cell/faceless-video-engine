@@ -153,6 +153,9 @@ def produce(video: dict, on_line, cancelled: threading.Event) -> dict:
     if cancelled.is_set():
         raise Cancelled()
     if proc.returncode != 0 or not result_file.exists():
+        offline = next((ln for ln in reversed(lines) if "VoiceUnavailable: " in ln), None)
+        if offline:
+            raise BuildFailed(offline.split("VoiceUnavailable: ", 1)[1])
         reason = next((ln for ln in reversed(lines) if re.match(r"\w*(Error|Exception)\b", ln)),
                       lines[-1] if lines else "sem mensagem")
         raise BuildFailed(f"A montagem do vídeo falhou: {reason[:300]}")
@@ -165,7 +168,8 @@ def produce(video: dict, on_line, cancelled: threading.Event) -> dict:
                     "-vf", "scale=640:-2", str(thumb)],
                    capture_output=True, creationflags=NO_WINDOW)
     return {"file": str(final), "engine_file": Path(result["file"]).name, "plan": result["plan"],
-            "thumb_custom": result.get("thumb"), "visuals": count_visuals(lines)}
+            "thumb_custom": result.get("thumb"), "visuals": count_visuals(lines),
+            "reserve_voice": any("Reserve voice used" in ln for ln in lines)}
 
 
 def count_visuals(lines: list) -> dict:
