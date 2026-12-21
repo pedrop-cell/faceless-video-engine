@@ -8,6 +8,7 @@ build: the caller falls through to the next visual source.
 """
 import random
 import subprocess
+import time
 from pathlib import Path
 
 import requests
@@ -18,6 +19,23 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 OPENVERSE_API = "https://api.openverse.org/v1/images/"
 MIN_WIDTH = 700
 IMAGE_MIMES = ("image/jpeg", "image/png", "image/webp")
+
+
+def _get_json(url: str, params: dict) -> dict:
+    """GET with one polite retry when the API says we are going too fast (429),
+    waiting what its Retry-After asks for (capped at 30 s)."""
+    for attempt in range(2):
+        resp = requests.get(url, headers=HEADERS, params=params, timeout=30)
+        if resp.status_code == 429 and attempt == 0:
+            try:
+                wait = min(30.0, float(resp.headers.get("retry-after", 10)))
+            except ValueError:
+                wait = 10.0
+            time.sleep(wait)
+            continue
+        resp.raise_for_status()
+        return resp.json()
+    return {}
 
 
 def _download(url: str, out_path: Path) -> bool:
@@ -44,16 +62,15 @@ def _valid(path: Path) -> bool:
 
 
 def _commons_candidates(query: str) -> list:
-    resp = requests.get(
-        COMMONS_API, headers=HEADERS, timeout=30,
-        params={
+    data = _get_json(
+        COMMONS_API,
+        {
             "action": "query", "format": "json",
             "generator": "search", "gsrsearch": f"{query} filetype:bitmap",
             "gsrnamespace": 6, "gsrlimit": 12,
             "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 1920,
         })
-    resp.raise_for_status()
-    pages = (resp.json().get("query") or {}).get("pages") or {}
+    pages = (data.get("query") or {}).get("pages") or {}
     out = []
     # keep the search ranking: the API returns it in each page's "index"
     for page in sorted(pages.values(), key=lambda p: p.get("index", 99)):
@@ -67,11 +84,9 @@ def _commons_candidates(query: str) -> list:
 
 
 def _openverse_candidates(query: str) -> list:
-    resp = requests.get(OPENVERSE_API, headers=HEADERS, timeout=30,
-                        params={"q": query, "page_size": 12, "mature": "false"})
-    resp.raise_for_status()
+    data = _get_json(OPENVERSE_API, {"q": query, "page_size": 12, "mature": "false"})
     out = []
-    for item in resp.json().get("results", []):
+    for item in data.get("results", []):
         if (item.get("width") or 0) < MIN_WIDTH:
             continue
         if item.get("url"):
