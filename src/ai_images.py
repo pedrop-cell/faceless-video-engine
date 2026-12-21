@@ -65,7 +65,7 @@ def _gemini(prompt: str, w: int, h: int, out_path: Path) -> bool:
         try:
             resp = requests.post(
                 GEMINI_URL.format(model=model),
-                params={"key": api_key},
+                headers={"x-goog-api-key": api_key},  # never in the URL: it ends up in logs
                 json={
                     "contents": [{"parts": [{"text": f"Generate a single image, aspect ratio {ratio}: {prompt}"}]}],
                     "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
@@ -90,22 +90,18 @@ def generate_scene_image(term: str, w: int, h: int, out_path: Path,
     return _pollinations(prompt, w, h, out_path) or _gemini(prompt, w, h, out_path)
 
 
-def ken_burns(image: Path, seconds: float, w: int, h: int, fps: int, out_path: Path) -> None:
-    """Animate a still image with a slow zoom and drift so it feels like footage."""
+def ken_burns(image: Path, seconds: float, w: int, h: int, fps: int, out_path: Path,
+              focus: tuple = (0.5, 0.45)) -> None:
+    """Animate a still with a slow zoom towards (or away from) its subject."""
     frames = max(1, round(seconds * fps))
-    z = f"1+0.12*on/{frames}" if random.random() < 0.5 else f"1.12-0.12*on/{frames}"
-    drift = random.choice([
-        "x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*0.35'",
-        f"x='(iw-iw/zoom)*on/{frames}':y='(ih-ih/zoom)/2'",
-        f"x='(iw-iw/zoom)*(1-on/{frames})':y='(ih-ih/zoom)/2'",
-        "x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'",
-    ])
-    # free tiers return ~1024px images; lanczos + gentle unsharp keeps the
-    # upscale crisp on phone screens before the zoom crops into it
-    vf = (f"scale={w * 2}:{h * 2}:flags=lanczos,unsharp=5:5:0.6:5:5:0.0,"
-          f"zoompan=z='{z}':{drift}:d={frames}:s={w}x{h}:fps={fps}")
+    progress = f"on/{frames}"
+    z = f"1+0.09*{progress}" if random.random() < 0.6 else f"1.09-0.09*{progress}"
+    # zoompan moves in whole pixels: working on a 2x canvas keeps a slow zoom smooth
+    vf = (f"scale={w * 2}:{h * 2}:flags=lanczos,"
+          f"zoompan=z='{z}':x='(iw-iw/zoom)*{focus[0]:.3f}':y='(ih-ih/zoom)*{focus[1]:.3f}'"
+          f":d={frames}:s={w}x{h}:fps={fps}")
     subprocess.run(
-        ["ffmpeg", "-y", "-loop", "1", "-i", str(image), "-vf", vf,
-         "-frames:v", str(frames), "-c:v", "libx264", "-preset", "fast", "-crf", "22",
+        ["ffmpeg", "-y", "-i", str(image), "-vf", vf,
+         "-frames:v", str(frames), "-c:v", "libx264", "-preset", "fast", "-crf", "18",
          "-pix_fmt", "yuv420p", str(out_path)],
         check=True, capture_output=True)

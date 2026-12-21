@@ -65,12 +65,7 @@
   },
 
   "captions": {
-    "_comment": "Colors are ASS-format &HAABBGGRR. highlight_color is the karaoke word highlight.",
-    "font": "Arial Black",
-    "font_size": 88,
-    "words_per_chunk": 3,
-    "primary_color": "&H00FFFFFF",
-    "highlight_color": "&H0000D7FF"
+    "_comment": "The look adapts to the canvas by itself. To use another installed font, add font, font_size, primary_color and highlight_color (ASS colours, &HAABBGGRR)."
   },
 
   "cleanup": {
@@ -114,8 +109,6 @@
     "outro_words": 35,
     "width": 1920,
     "height": 1080,
-    "font_size": 60,
-    "hook_font_size": 80,
     "schedule_day": "Sunday",
     "schedule_time": "13:00"
   }

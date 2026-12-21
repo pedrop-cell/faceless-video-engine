@@ -1,8 +1,11 @@
+import {useEffect, useState} from 'react';
 import {
   AbsoluteFill,
   Audio,
   OffthreadVideo,
   Sequence,
+  continueRender,
+  delayRender,
   interpolate,
   staticFile,
   useCurrentFrame,
@@ -11,7 +14,8 @@ import {
 import {TransitionSeries, linearTiming} from '@remotion/transitions';
 import {fade} from '@remotion/transitions/fade';
 
-export type Word = {word: string; start: number; end: number};
+export type Line = {start: number; end: number; words: {text: string; start: number}[]};
+export type Hook = {number: string; title: string; seconds: number};
 
 export type ShortProps = {
   width: number;
@@ -21,12 +25,16 @@ export type ShortProps = {
   clips: string[];
   clipSec: number;
   transitionSec: number;
-  words: Word[];
-  hook: string | null;
+  lines: Line[];
+  hook: Hook | null;
   captions: {
     font: string;
+    fontUrl: string | null;
     fontSize: number;
-    wordsPerChunk: number;
+    hookSize: number;
+    marginX: number;
+    bottom: number;
+    hookBottom: number;
     primary: string;
     highlight: string;
   };
@@ -45,9 +53,12 @@ export const defaultShortProps: ShortProps = {
   clips: [],
   clipSec: 9.5,
   transitionSec: 0.35,
-  words: [],
+  lines: [],
   hook: null,
-  captions: {font: 'Arial Black', fontSize: 88, wordsPerChunk: 3, primary: '#ffffff', highlight: '#FFD700'},
+  captions: {
+    font: 'Archivo ExtraBold', fontUrl: null, fontSize: 74, hookSize: 106,
+    marginX: 80, bottom: 518, hookBottom: 557, primary: '#ffffff', highlight: '#ffc83c',
+  },
   voice: '',
   music: null,
   musicVolume: 0.06,
@@ -55,112 +66,92 @@ export const defaultShortProps: ShortProps = {
   logoVolume: 0.5,
 };
 
-const OUTLINE =
-  '0 0 14px rgba(0,0,0,0.85), 3px 3px 0 #000, -3px 3px 0 #000, 3px -3px 0 #000, ' +
-  '-3px -3px 0 #000, 0 4px 0 #000, 0 -4px 0 #000, 4px 0 0 #000, -4px 0 0 #000';
+type Look = ShortProps['captions'];
 
-type Chunk = {words: Word[]; start: number; end: number};
+const SHADOW = '0 0.03em 0.05em rgba(12,16,20,0.9), 0 0.05em 0.35em rgba(12,16,20,0.75)';
 
-const chunkWords = (words: Word[], per: number): Chunk[] => {
-  const chunks: Chunk[] = [];
-  for (let i = 0; i < words.length; i += per) {
-    const group = words.slice(i, i + per);
-    chunks.push({words: group, start: group[0].start, end: group[group.length - 1].end});
-  }
-  // each chunk stays on screen until the next one begins
-  for (let i = 0; i < chunks.length - 1; i++) chunks[i].end = chunks[i + 1].start;
-  if (chunks.length) chunks[chunks.length - 1].end += 1.0;
-  return chunks;
+const textStyle = (look: Look) => ({
+  fontFamily: `'${look.font}', 'Arial Black', Arial, sans-serif`,
+  textShadow: SHADOW,
+  textWrap: 'balance' as const,
+});
+
+// the render must not start before the font is in, or the first frames use Arial
+const useFont = (look: Look) => {
+  const [handle] = useState(() => (look.fontUrl ? delayRender('caption font') : null));
+  useEffect(() => {
+    if (handle === null || !look.fontUrl) return;
+    const face = new FontFace(look.font, `url(${staticFile(look.fontUrl)})`);
+    face
+      .load()
+      .then((ready) => (document.fonts as unknown as Set<FontFace>).add(ready))
+      .catch((e) => console.log('font not loaded', e))
+      .finally(() => continueRender(handle));
+  }, [handle, look.font, look.fontUrl]);
 };
 
-const Captions = ({words, captions}: {words: Word[]; captions: ShortProps['captions']}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  const t = frame / fps;
-  const chunks = chunkWords(words, Math.max(1, captions.wordsPerChunk));
-  const active = chunks.find((c) => t >= c.start && t < c.end);
-  if (!active) return null;
+const Captions = ({lines, look}: {lines: Line[]; look: Look}) => {
+  const t = useCurrentFrame() / useVideoConfig().fps;
+  const line = lines.find((l) => t >= l.start && t < l.end);
+  if (!line) return null;
+  const current = line.words.reduce((found, w, i) => (t >= w.start ? i : found), 0);
   return (
-    <AbsoluteFill style={{justifyContent: 'flex-end', alignItems: 'center'}}>
-      <div
-        style={{
-          marginBottom: '28%',
-          maxWidth: '86%',
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'center',
-          gap: '0.28em',
-          fontFamily: `'${captions.font}', 'Arial Black', Arial, sans-serif`,
-          fontSize: captions.fontSize,
-          fontWeight: 900,
-          textTransform: 'uppercase',
-          lineHeight: 1.15,
-          textAlign: 'center',
-        }}
-      >
-        {active.words.map((w, i) => {
-          const spoken = t >= w.start;
-          const pop = spoken
-            ? interpolate(t - w.start, [0, 0.09, 0.2], [0.85, 1.12, 1], {
-                extrapolateRight: 'clamp',
-              })
-            : 1;
-          return (
-            <span
-              key={`${w.start}-${i}`}
-              style={{
-                color: spoken ? captions.highlight : captions.primary,
-                textShadow: OUTLINE,
-                transform: `scale(${pop})`,
-                display: 'inline-block',
-              }}
-            >
-              {w.word}
-            </span>
-          );
-        })}
+    <AbsoluteFill
+      style={{
+        justifyContent: 'flex-end',
+        padding: `0 ${look.marginX}px ${look.bottom}px`,
+        opacity: interpolate(t - line.start, [0, 0.1], [0, 1], {extrapolateRight: 'clamp'}),
+      }}
+    >
+      <div style={{...textStyle(look), fontSize: look.fontSize, lineHeight: 1.15, textAlign: 'center'}}>
+        {line.words.map((w, i) => (
+          <span key={i} style={{color: i === current ? look.highlight : look.primary}}>
+            {w.text}
+            {i < line.words.length - 1 ? ' ' : ''}
+          </span>
+        ))}
       </div>
     </AbsoluteFill>
   );
 };
 
-const HookCard = ({hook, captions}: {hook: string; captions: ShortProps['captions']}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  const t = frame / fps;
-  const opacity = interpolate(t, [0, 0.25, 2.1, 2.5], [0, 1, 1, 0], {
-    extrapolateRight: 'clamp',
-  });
-  const slide = interpolate(t, [0, 0.35], [26, 0], {extrapolateRight: 'clamp'});
-  if (t > 2.6) return null;
+const HookCard = ({hook, look}: {hook: Hook; look: Look}) => {
+  const t = useCurrentFrame() / useVideoConfig().fps;
+  const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
+  if (t >= hook.seconds) return null;
+  // the first frame is what the channel grid shows, so the card is there from frame 0
+  const opacity = interpolate(t, [hook.seconds - 0.3, hook.seconds], [1, 0], clamp);
+  const bar = interpolate(t, [0, 0.5], [0.35, 1], clamp);
   return (
-    <AbsoluteFill style={{alignItems: 'center', opacity}}>
+    <AbsoluteFill
+      style={{
+        opacity,
+        justifyContent: 'flex-end',
+        padding: `0 ${look.marginX}px ${look.hookBottom}px`,
+        background: 'linear-gradient(to top, rgba(12,16,20,0.92) 12%, rgba(12,16,20,0.55) 55%, rgba(12,16,20,0.1) 90%)',
+      }}
+    >
+      <div style={{...textStyle(look), fontSize: look.hookSize, lineHeight: 1.05, color: '#ffffff'}}>
+        {hook.number ? (
+          <div style={{color: look.highlight, fontSize: '2.1em', lineHeight: 0.95}}>{hook.number}</div>
+        ) : null}
+        {hook.title}
+      </div>
       <div
         style={{
-          marginTop: '14%',
-          maxWidth: '88%',
-          transform: `translateY(${slide}px)`,
-          fontFamily: `'${captions.font}', 'Arial Black', Arial, sans-serif`,
-          fontSize: captions.fontSize * 0.92,
-          fontWeight: 900,
-          textTransform: 'uppercase',
-          textAlign: 'center',
-          lineHeight: 1.18,
-          color: '#ffffff',
-          textShadow: OUTLINE,
-          backgroundColor: 'rgba(0,0,0,0.42)',
-          padding: '0.35em 0.5em',
-          borderRadius: 18,
+          width: `${14 * bar}%`,
+          height: 12,
+          marginTop: look.hookSize * 0.35,
+          backgroundColor: look.highlight,
         }}
-      >
-        {hook}
-      </div>
+      />
     </AbsoluteFill>
   );
 };
 
 export const ShortVideo = (props: ShortProps) => {
   const {fps} = useVideoConfig();
+  useFont(props.captions);
   const clipFrames = Math.max(1, Math.round(props.clipSec * fps));
   const transFrames = Math.max(1, Math.round(props.transitionSec * fps));
 
@@ -195,8 +186,8 @@ export const ShortVideo = (props: ShortProps) => {
     <AbsoluteFill style={{backgroundColor: '#000'}}>
       <TransitionSeries>{series}</TransitionSeries>
 
-      {props.hook ? <HookCard hook={props.hook} captions={props.captions} /> : null}
-      <Captions words={props.words} captions={props.captions} />
+      <Captions lines={props.lines} look={props.captions} />
+      {props.hook ? <HookCard hook={props.hook} look={props.captions} /> : null}
 
       {props.voice ? <Audio src={staticFile(props.voice)} /> : null}
       {props.music ? <Audio loop src={staticFile(props.music)} volume={props.musicVolume} /> : null}

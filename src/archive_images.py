@@ -1,129 +1,469 @@
-"""Real images from free public archives (no API key): Wikimedia Commons first,
-then Openverse. Built for channels about history and real events, where a real
-painting, engraving, map or photo of the actual subject beats any stock clip or
-generated picture.
+"""Real images from free banks: photos of today, historical photos and artworks.
 
-Every function returns False on any failure, so this layer can never break a
-build: the caller falls through to the next visual source.
+Banks (no key unless noted): Wikipedia article images, Wikimedia Commons, The Met,
+Cleveland Museum of Art, Library of Congress, Openverse and, with a free key, Pixabay.
+Only pictures whose licence allows commercial use and editing are considered, and the
+ones that ask for credit are collected so the description can name them.
+
+How a scene gets its picture:
+  1. every bank is searched for the scene's query (stock banks for its everyday subject)
+  2. a vision model looks at the options and ranks the ones that really show the subject,
+     saying where the subject is, so a crop never cuts it off
+  3. without the model, title words decide
+Any failure just means fewer options: this layer can never break a build.
 """
-import random
-import subprocess
+import json
+import os
+import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from pathlib import Path
 
 import requests
 
 # Wikimedia asks automated clients to identify themselves with a User-Agent.
 HEADERS = {"User-Agent": "FacelessVideoEngine/1.0 (open-source video tool; python-requests)"}
-COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-OPENVERSE_API = "https://api.openverse.org/v1/images/"
-MIN_WIDTH = 700
-IMAGE_MIMES = ("image/jpeg", "image/png", "image/webp")
+MIN_SIDE = 600
+OPTIONS_PER_QUERY = 8
+PUBLIC_DOMAIN_BEFORE = 95  # years: older US publications are public domain
+
+REST = 300  # seconds a bank is left alone after refusing us
+
+_down: dict = {}  # bank -> when it may be asked again
+_loc_lock, _loc_last = threading.Lock(), [0.0]
 
 
-def _get_json(url: str, params: dict) -> dict:
-    """GET with one polite retry when the API says we are going too fast (429),
-    waiting what its Retry-After asks for (capped at 30 s)."""
+class Refused(RuntimeError):
+    """The bank is limiting us."""
+
+
+def _get_json(bank: str, url: str, params: dict, headers: dict | None = None,
+              again: bool = True) -> dict:
+    """GET with one polite retry when asked to slow down; then the bank rests for a while."""
+    if _down.get(bank, 0) > time.monotonic():
+        raise Refused(f"{bank} is resting")
     for attempt in range(2):
-        resp = requests.get(url, headers=HEADERS, params=params, timeout=30)
+        resp = requests.get(url, headers={**HEADERS, **(headers or {})}, params=params, timeout=30)
         if resp.status_code == 429 and attempt == 0:
-            try:
-                wait = min(30.0, float(resp.headers.get("retry-after", 10)))
-            except ValueError:
-                wait = 10.0
-            time.sleep(wait)
+            wait = resp.headers.get("retry-after", "")
+            if wait.isdigit() and int(wait) > 30:
+                break  # hours, not seconds: no point in waiting
+            time.sleep(int(wait) if wait.isdigit() else 8)
             continue
-        resp.raise_for_status()
-        return resp.json()
-    return {}
+        break
+    if resp.status_code in (403, 429):
+        _down[bank] = time.monotonic() + REST
+        raise Refused(f"{bank}: HTTP {resp.status_code}")
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("error"):  # Wikimedia reports errors with HTTP 200, "too busy" the most common
+        if again:
+            time.sleep(3)
+            return _get_json(bank, url, params, headers, again=False)
+        raise RuntimeError(f"{bank}: {str(data['error'])[:120]}")
+    return data
 
 
-def _download(url: str, out_path: Path) -> bool:
+def _option(bank: str, key, title: str, url: str, thumb: str, credit: str = "", licence: str = "") -> dict:
+    return {"key": f"{bank}:{key}", "bank": bank, "title": re.sub(r"\s+", " ", title or "").strip()[:160],
+            "url": url, "thumb": thumb or url, "credit": credit, "licence": licence}
+
+
+# ------------------------------------------------------------------ the banks
+
+def _on_topic(query: str, options: list) -> list:
+    """Museum searches read whole records, so half the answers only mention the words in
+    passing. Keep the ones whose title has at least one of them."""
+    words = {w[:5] for w in re.findall(r"\w{4,}", query.lower())}
+    return [o for o in options if words & {w[:5] for w in re.findall(r"\w{4,}", o["title"].lower())}]
+
+
+def _plain(html: str) -> str:
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", html or ""))).strip()
+
+
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+COMMONS_INFO = {"prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920,
+                "iiextmetadatafilter": "LicenseShortName|Artist"}
+
+
+def _commons_options(data: dict) -> list:
+    out = []
+    pages = ((data.get("query") or {}).get("pages") or {}).values()
+    for page in sorted(pages, key=lambda p: p.get("index", 99)):  # keep the search ranking
+        info = (page.get("imageinfo") or [{}])[0]
+        if info.get("mime") not in ("image/jpeg", "image/png", "image/webp") \
+                or min(info.get("width", 0), info.get("height", 0)) < MIN_SIDE:
+            continue
+        meta = info.get("extmetadata") or {}
+        if not (meta.get("LicenseShortName") or {}).get("value"):
+            continue  # no licence, no way to know if the picture may be used
+        url = info.get("thumburl") or info["url"]
+        title = re.sub(r"^File:|\.\w{3,4}$", "", page.get("title", "")).replace("_", " ")
+        out.append(_option("Wikimedia Commons", page.get("pageid"), title, url,
+                           re.sub(r"/\d+px-", "/330px-", url),
+                           _plain((meta.get("Artist") or {}).get("value", ""))[:80],
+                           (meta.get("LicenseShortName") or {}).get("value", "")))
+    return out
+
+
+def commons(query: str, limit: int = 6) -> list:
+    return _commons_options(_get_json("Wikimedia Commons", COMMONS_API, {
+        "action": "query", "format": "json", "generator": "search",
+        "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": limit * 2, **COMMONS_INFO}))[:limit]
+
+
+def wikipedia(query: str, limit: int = 2) -> list:
+    """The picture editors chose to lead the article: usually THE image of the subject."""
+    data = _get_json("Wikipedia", "https://en.wikipedia.org/w/api.php", {
+        "action": "query", "format": "json", "generator": "search", "gsrsearch": query,
+        "gsrlimit": limit, "prop": "pageimages", "piprop": "name", "pilicense": "free"})
+    names = [p["pageimage"] for p in ((data.get("query") or {}).get("pages") or {}).values()
+             if p.get("pageimage")]
+    if not names:
+        return []
+    return _commons_options(_get_json("Wikimedia Commons", COMMONS_API, {
+        "action": "query", "format": "json", "titles": "|".join(f"File:{n}" for n in names), **COMMONS_INFO}))
+
+
+def met(query: str, limit: int = 3) -> list:
+    base = "https://collectionapi.metmuseum.org/public/collection"
+    found = _get_json("The Met", f"{base}/v1.1/search", {
+        "q": query, "hasImages": "true", "isPublicDomain": "true", "limit": limit})
+    out = []
+    for object_id in (found.get("objectIDs") or [])[:limit]:
+        try:
+            item = _get_json("The Met", f"{base}/v1/objects/{object_id}", {})
+        except requests.RequestException:  # the index lists objects that no longer exist
+            continue
+        if item.get("isPublicDomain") and item.get("primaryImage"):
+            title = f"{item.get('title', '')}, {item.get('artistDisplayName', '')} {item.get('objectDate', '')}"
+            out.append(_option("The Met", object_id, title, item["primaryImage"],
+                               item.get("primaryImageSmall", ""), "", "CC0"))
+    return _on_topic(query, out)
+
+
+def cleveland(query: str, limit: int = 3) -> list:
+    data = _get_json("Cleveland Museum of Art", "https://openaccess-api.clevelandart.org/api/artworks/", {
+        "q": query, "has_image": 1, "cc0": "", "limit": limit})
+    out = []
+    for item in data.get("data") or []:
+        images = item.get("images") or {}
+        full = (images.get("print") or images.get("web") or {}).get("url")
+        if full and item.get("share_license_status") == "CC0":
+            out.append(_option("Cleveland Museum of Art", item["id"],
+                               f"{item.get('title', '')}, {item.get('creation_date', '')}", full,
+                               (images.get("web") or {}).get("url", ""), "", "CC0"))
+    return _on_topic(query, out)
+
+
+def library_of_congress(query: str, limit: int = 3) -> list:
+    with _loc_lock:  # over 20 requests a minute the Library blocks us for an hour
+        time.sleep(max(0.0, 3.5 - (time.monotonic() - _loc_last[0])))
+        _loc_last[0] = time.monotonic()
+        data = _get_json("Library of Congress", "https://www.loc.gov/photos/", {
+            "q": query, "fo": "json", "c": 15, "at": "results"})
+    out = []
+    for item in data.get("results") or []:
+        rights = str((item.get("item") or {}).get("rights_advisory") or "").lower()
+        year = re.match(r"\d{4}", str(item.get("date") or ""))
+        old = year and int(year.group()) < time.localtime().tm_year - PUBLIC_DOMAIN_BEFORE
+        if item.get("access_restricted") or not (old or "no known restrictions" in rights):
+            continue
+        sizes = []
+        for url in item.get("image_url") or []:
+            size = re.search(r"#h=(\d+)&w=(\d+)", url)
+            if size:
+                sizes.append((min(int(size.group(1)), int(size.group(2))), url.split("#")[0]))
+        sizes.sort()
+        good = [s for s in sizes if MIN_SIDE <= s[0] <= 3500]
+        if good:
+            small = next((u for side, u in sizes if side >= 180), good[0][1])
+            title = item.get("title")
+            out.append(_option("Library of Congress", item.get("id"), str(title), good[-1][1], small,
+                               "", "domínio público"))
+    return _on_topic(query, out)[:limit]
+
+
+def openverse(query: str, limit: int = 4) -> list:
+    data = _get_json("Openverse", "https://api.openverse.org/v1/images/", {
+        "q": query, "page_size": limit * 2, "mature": "false",
+        "license_type": "commercial,modification"})  # the channel is monetised and edits the picture
+    out = []
+    for item in data.get("results") or []:
+        if min(item.get("width") or 0, item.get("height") or 0) < MIN_SIDE or not item.get("url"):
+            continue
+        licence = f"{item.get('license', '')} {item.get('license_version') or ''}".strip().upper()
+        if licence.startswith(("BY", "SA")):
+            licence = f"CC {licence}"
+        out.append(_option("Openverse", item.get("id"), item.get("title") or "", item["url"],
+                           item.get("thumbnail") or "", (item.get("creator") or "")[:80], licence))
+    return out[:limit]
+
+
+def pixabay(query: str, limit: int = 4) -> list:
+    key = os.getenv("PIXABAY_API_KEY", "").strip()
+    if not key:
+        return []
+    try:
+        data = _get_json("Pixabay", "https://pixabay.com/api/", {
+            "key": key, "q": query[:100], "per_page": 10, "safesearch": "true",
+            "min_width": MIN_SIDE, "min_height": MIN_SIDE})
+    except requests.RequestException as e:  # its error text carries the key in the URL
+        raise RuntimeError(f"Pixabay: {type(e).__name__}") from None
+    return [_option("Pixabay", h["id"], h.get("tags", ""), h["largeImageURL"], h.get("webformatURL", ""),
+                    "", "Pixabay") for h in (data.get("hits") or [])[:limit]]
+
+
+# best first: when options are cut to fit, the last banks lose
+BANKS = [wikipedia, pixabay, commons, openverse, met, library_of_congress, cleveland]
+
+
+def search(query: str, stock: str = "") -> list:
+    """Options from every bank, interleaved so no single bank crowds out the others.
+
+    stock: the everyday subject of the scene. A stock library knows "crowded street
+    market" but not the name of an event."""
+    def ask(bank):
+        try:
+            return bank(stock or query if bank is pixabay else query)
+        except Refused:
+            return []
+        except Exception as e:
+            print(f"    {bank.__name__} failed for '{query}': {str(e)[:120]}")
+            return []
+    with ThreadPoolExecutor(len(BANKS)) as pool:
+        columns = list(pool.map(ask, BANKS))
+    out, seen = [], set()
+    for row in range(max(map(len, columns), default=0)):
+        for column in columns:
+            if row < len(column) and column[row]["key"] not in seen:
+                seen.add(column[row]["key"])
+                out.append(column[row])
+    return out
+
+
+# ------------------------------------------------------------------ choosing
+
+PICK_PROMPT = """You are the picture editor of a YouTube channel that tells true stories. Pick images
+for its scenes.
+
+Narration (in the channel's language):
+{script}
+
+Each group below is one scene: what was searched, and what the picture should show. For each
+group, look at its images and rank, best first, ONLY the ones that deserve to be on screen (up to
+{keep}). What matters is that a viewer, seeing the image while hearing the narration, feels that it
+shows exactly what is being said:
+- the actual person, place, event or object is the best choice, in a photo of today or of the time,
+  a painting or an engraving;
+- otherwise, a picture whose subject is clearly what the narration talks about at that moment;
+- a photo of today is welcome: the place as it is now, the object, the food, the animal, nature,
+  hands at work. Only avoid one that contradicts the story, such as people in modern clothes
+  passing for characters from another century;
+- prefer strong, colourful, sharp pictures with one clear subject, readable on a phone. Reject
+  blurry scans, pages of text, book covers, logos, diagrams, maps too small to read, colour charts,
+  visible watermarks and collages, unless that very object is the subject.
+An empty ranking is better than an unrelated picture. When a group has none, propose a different,
+more findable English search in "retry" (a concrete person, place, object or action, 2-4 words).
+
+For each chosen image give "focus": the centre of the main subject as [x, y], from 0 to 1, measured
+from the top left; and "vertical": true if a tall 9:16 crop around that point still tells the story.
+
+Groups:
+{groups}
+
+Return ONLY valid JSON:
+{{"groups": [{{"group": 1, "ranking": [{{"image": "1A", "focus": [0.5, 0.4], "vertical": true}}], "retry": ""}}]}}"""
+
+
+def _download(url: str, out: Path, retry: bool = True) -> bool:
     try:
         with requests.get(url, headers=HEADERS, stream=True, timeout=60) as r:
+            if r.status_code == 429 and retry:
+                time.sleep(4)
+                return _download(url, out, retry=False)
             if not r.ok or not r.headers.get("content-type", "").startswith("image/"):
                 return False
-            with open(out_path, "wb") as f:
+            with open(out, "wb") as f:
                 for chunk in r.iter_content(chunk_size=1 << 16):
                     f.write(chunk)
+        return True
+    except (requests.RequestException, OSError):
+        return False
+
+
+def _make_thumb(option: dict, out: Path) -> Path | None:
+    from PIL import Image
+    raw = out.with_suffix(".raw")
+    try:
+        if not _download(option["thumb"], raw) and not _download(option["url"], raw):
+            return None
+        with Image.open(raw) as im:
+            im = im.convert("RGB")
+            im.thumbnail((384, 384))
+            im.save(out, quality=80)
+        return out
+    except Exception:  # not an image, truncated, absurdly large
+        return None
+    finally:
+        raw.unlink(missing_ok=True)
+
+
+def _point(value) -> tuple:
+    try:
+        x, y = (min(1.0, max(0.0, float(v))) for v in value)
+        return x, y
+    except (TypeError, ValueError):
+        return 0.5, 0.4
+
+
+def _by_title(query: str, options: list, keep: int) -> list:
+    """No model available: trust titles that share words with the query."""
+    wanted = {w for w in re.findall(r"\w+", query.lower()) if len(w) > 3}
+    scored = []
+    for position, option in enumerate(options):
+        shared = len(wanted & set(re.findall(r"\w+", option["title"].lower())))
+        if shared:
+            scored.append((-shared, position, option))
+    return [{**o, "focus": (0.5, 0.4), "vertical": False} for *_, o in sorted(scored, key=lambda s: s[:2])[:keep]]
+
+
+def _rank(groups: list, script: str, keep: int, config: dict, workdir: Path) -> tuple[list, list]:
+    """groups: [(scene, options)] -> (ranking per group, retry query per group)."""
+    from . import llm
+    jobs = [(g, i, option) for g, (_, options) in enumerate(groups) for i, option in enumerate(options)]
+    with ThreadPoolExecutor(4) as pool:
+        thumbs = list(pool.map(lambda j: _make_thumb(j[2], workdir / f"opt_{j[0]}_{j[1]}.jpg"), jobs))
+    labels, images = {}, []
+    for (g, i, option), thumb in zip(jobs, thumbs):
+        if thumb:
+            label = f"{g + 1}{chr(65 + i)}"
+            labels[label] = (g, option)
+            images.append((f"Image {label}: {option['title'][:90]}", thumb))
+    rankings, retries = [[] for _ in groups], ["" for _ in groups]
+    try:
+        if not images:
+            return rankings, retries
+        answer = llm.generate_json(PICK_PROMPT.format(
+            script=script[:5000], keep=keep,
+            groups="\n".join(f"Group {g + 1}: searched '{scene['query']}'. Should show: "
+                             f"{scene.get('brief') or scene['query']}"
+                             for g, (scene, _) in enumerate(groups))),
+            config, images=images)
+        for row in answer.get("groups") or []:
+            g = int(row.get("group", 0)) - 1
+            if not 0 <= g < len(groups):
+                continue
+            retries[g] = str(row.get("retry") or "").strip()[:80]
+            for pick in row.get("ranking") or []:
+                owner, option = labels.get(str(pick.get("image")), (None, None))
+                if owner == g and all(option["key"] != r["key"] for r in rankings[g]):
+                    rankings[g].append({**option, "focus": _point(pick.get("focus")),
+                                        "vertical": pick.get("vertical") is True})
+    except Exception as e:
+        print(f"    picture editor unavailable, choosing by title: {str(e)[:120]}")
+        rankings = [_by_title(f"{scene['query']} {scene.get('stock', '')}", options, keep)
+                    for scene, options in groups]
+    finally:
+        for thumb in thumbs:
+            if thumb:
+                thumb.unlink(missing_ok=True)
+    return rankings, retries
+
+
+def choose(scenes: list, script: str, config: dict, workdir: Path) -> list:
+    """One shot (or None) per scene: {"image": Path, "focus", "vertical", "close", option fields}.
+
+    scenes: [{"query", "stock", "brief"}] in order. Scenes sharing a query get different
+    pictures while there are any, then a close-up of one already shown, the way
+    documentaries revisit a painting."""
+    queries = [s["query"] for s in scenes]
+    groups = list({s["query"]: s for s in reversed(scenes) if s["query"]}.values())[::-1]
+    if not groups:
+        return [None] * len(scenes)
+    keep = max(2, max(queries.count(s["query"]) for s in groups))
+
+    def with_options(wanted: list) -> list:
+        return [(s, search(s["query"], s.get("stock", ""))[:OPTIONS_PER_QUERY]) for s in wanted]
+
+    rankings, retries = _rank(with_options(groups), script, keep, config, workdir)
+    # nothing suitable: one more search, by the editor's idea or the scene's everyday subject
+    again = [(i, {**s, "query": retries[i] or s.get("stock") or ""})
+             for i, s in enumerate(groups) if not rankings[i]]
+    again = [(i, s) for i, s in again if s["query"] and s["query"] != groups[i]["query"]]
+    if again:
+        second, _ = _rank(with_options([{**s, "stock": s["query"]} for _, s in again]),
+                          script, keep, config, workdir)
+        for (i, _), ranking in zip(again, second):
+            rankings[i] = ranking
+
+    ready, used = {}, set()  # query -> shots already on disk
+    for number, scene in enumerate(groups):
+        shots = ready[scene["query"]] = []
+        for option in rankings[number]:
+            if len(shots) >= queries.count(scene["query"]):
+                break
+            image = workdir / f"pick_{number}_{len(shots)}"
+            if option["key"] not in used and _download(option["url"], image) and _usable(image):
+                used.add(option["key"])
+                shots.append({**option, "image": image})
+    save_shots([shot for shots in ready.values() for shot in shots], workdir)
+    turn: dict = {}
+    result = []
+    for query in queries:
+        shots = ready.get(query) or []
+        n = turn[query] = turn.get(query, -1) + 1
+        result.append({**shots[n % len(shots)], "close": n >= len(shots)} if shots else None)
+    return result
+
+
+def _usable(path: Path) -> bool:
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            ok = min(im.size) >= MIN_SIDE * 0.8
+            im.convert("RGB")  # a truncated download fails here, not in the render
+        return ok
     except Exception:
         return False
-    return _valid(out_path)
 
 
-def _valid(path: Path) -> bool:
-    if not path.exists() or path.stat().st_size < 15_000:
-        return False
-    r = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
-         "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True)
-    return r.returncode == 0 and r.stdout.strip() != ""
+# licences that ask for nothing in return
+FREE = ("CC0", "PDM", "PUBLIC DOMAIN", "PD", "NO RESTRICTIONS", "DOMÍNIO PÚBLICO", "PIXABAY")
+DESCRIPTION_LIMIT = 4900  # YouTube refuses descriptions over 5000
 
 
-def _commons_candidates(query: str) -> list:
-    data = _get_json(
-        COMMONS_API,
-        {
-            "action": "query", "format": "json",
-            "generator": "search", "gsrsearch": f"{query} filetype:bitmap",
-            "gsrnamespace": 6, "gsrlimit": 12,
-            "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 1920,
-        })
-    pages = (data.get("query") or {}).get("pages") or {}
-    out = []
-    # keep the search ranking: the API returns it in each page's "index"
-    for page in sorted(pages.values(), key=lambda p: p.get("index", 99)):
-        info = (page.get("imageinfo") or [{}])[0]
-        if info.get("mime") not in IMAGE_MIMES or info.get("width", 0) < MIN_WIDTH:
-            continue
-        url = info.get("thumburl") or info.get("url")
-        if url:
-            out.append((f"commons:{page.get('pageid')}", url))
-    return out
+def save_shots(shots: list, workdir: Path) -> None:
+    """Remember what went on screen, for the credits and the thumbnail."""
+    (workdir / "shots.json").write_text(
+        json.dumps([{**shot, "image": shot["image"].name} for shot in shots]), encoding="utf-8")
 
 
-def _openverse_candidates(query: str) -> list:
-    data = _get_json(OPENVERSE_API, {"q": query, "page_size": 12, "mature": "false"})
-    out = []
-    for item in data.get("results", []):
-        if (item.get("width") or 0) < MIN_WIDTH:
-            continue
-        if item.get("url"):
-            out.append((f"openverse:{item.get('id')}", item["url"]))
-    return out
+def load_shots(workdir: Path) -> list:
+    path = workdir / "shots.json"
+    if not path.exists():
+        return []
+    return [{**shot, "image": workdir / shot["image"]}
+            for shot in json.loads(path.read_text(encoding="utf-8"))]
 
 
-def fetch_image(query: str, out_path: Path, used: set) -> bool:
-    """Save the best unused archive image for the query. Tries the top results
-    in rank order (with a little shuffle among the top 3 so reruns vary)."""
-    for source in (_commons_candidates, _openverse_candidates):
-        try:
-            cands = [c for c in source(query) if c[0] not in used]
-        except Exception as e:
-            print(f"    {source.__name__.strip('_').split('_')[0]} search failed for '{query}': {e}")
-            continue
-        head, tail = cands[:3], cands[3:]
-        random.shuffle(head)
-        for key, url in (head + tail)[:6]:
-            if _download(url, out_path):
-                used.add(key)
-                return True
-    return False
-
-
-def fit_to_frame(image: Path, w: int, h: int, out_path: Path) -> None:
-    """Fit any image into a w x h frame without stretching or cropping the subject:
-    the whole picture sits centred over a blurred, darkened copy of itself. This
-    keeps a landscape painting readable inside a vertical Short."""
-    vf = (
-        f"split[a][b];"
-        f"[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-        f"boxblur=30:3,eq=brightness=-0.12[bg];"
-        f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuvj420p"
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(image), "-filter_complex", vf, "-frames:v", "1",
-         "-q:v", "2", str(out_path)],
-        check=True, capture_output=True)
+def add_credits(plan: dict, workdirs: list) -> None:
+    """Name the authors in the description when the licence asks for it."""
+    heading = "Imagens:"
+    if f"\n{heading}\n" in plan["description"]:
+        return  # a resumed build already has them
+    lines = dict.fromkeys(
+        re.sub(r"[<>]", "", f"{shot['title'][:70]}, {shot['credit'] or 'autor não informado'} "
+                            f"({shot['licence']}), {shot['bank']}")
+        for workdir in workdirs for shot in load_shots(workdir)
+        if not shot["licence"].upper().startswith(FREE))
+    text = plan["description"].rstrip()
+    if lines:
+        text += f"\n\n{heading}"
+    for line in lines:
+        if len(text) + len(line) < DESCRIPTION_LIMIT:
+            text += f"\n{line}"
+    plan["description"] = text

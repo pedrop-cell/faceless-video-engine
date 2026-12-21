@@ -46,9 +46,10 @@ FRAMES_PROMPT = """Estas imagens são quadros de um vídeo pronto, em ordem cron
 {script}
 
 Aponte só defeitos visíveis: quadro vazio ou só com fundo colorido (grave), imagem que não tem nada
-a ver com o assunto ou com a época, como a foto de uma celebridade atual numa história antiga (grave),
+a ver com o que é narrado, como a foto de uma celebridade atual numa história antiga (grave),
 rosto ou mão deformada, legenda cortada, ilegível ou cobrindo o
-rosto principal, marca d'água, imagem borrada demais, conteúdo impróprio.
+rosto principal, marca d'água, imagem borrada demais, conteúdo impróprio. Foto atual do lugar, do
+objeto ou do tema narrado não é defeito, mesmo numa história antiga.
 
 Responda SOMENTE com JSON válido:
 {{"problems": [{{"frame": 1, "severity": "grave, medio ou leve", "problem": "o defeito, em uma

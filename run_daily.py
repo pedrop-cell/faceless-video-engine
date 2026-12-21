@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from src import assemble, captions, script_gen, tts, visuals  # noqa: E402
+from src import archive_images, assemble, captions, script_gen, tts, visuals  # noqa: E402
 
 LOG_DIR = ROOT / "logs"
 OUT_DIR = ROOT / "output"
@@ -262,7 +262,9 @@ def main() -> int:
         # clips overlap during crossfades, so each must be slightly longer (+ margin)
         per_clip = (duration + 0.6 + (n_clips - 1) * td) / n_clips + 0.3
         clips = visuals.fetch_clips(terms, per_clip, config, workdir, ai_prompts=briefs,
-                                     archive_queries=archive)
+                                     archive_queries=archive, script=plan["script"])
+        archive_images.add_credits(plan, [workdir])
+        (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
         log("5/6 Assembling video (ffmpeg)...")
         out_file = OUT_DIR / f"short_{stamp}.mp4"

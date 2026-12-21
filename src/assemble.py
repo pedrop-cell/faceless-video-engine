@@ -1,5 +1,6 @@
 """Assemble the final Short with ffmpeg: normalize clips, concat, burn captions, mix audio."""
 import random
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -41,10 +42,6 @@ def _pick_music(mood: str | None) -> Path | None:
             return random.choice(mood_tracks)
     any_tracks = sorted(ASSETS_MUSIC.rglob("*.mp3"))
     return random.choice(any_tracks) if any_tracks else None
-
-
-# subtle, professional transition styles (xfade)
-TRANSITIONS = ["fade", "fade", "smoothleft", "smoothright", "smoothup", "circleopen"]
 
 
 def build_video(raw_clips: list, voice_mp3: Path, ass_file: Path, config: dict,
@@ -112,20 +109,25 @@ def build_video(raw_clips: list, voice_mp3: Path, ass_file: Path, config: dict,
         logo_idx = next_idx
         next_idx += 1
 
+    from . import captions
+    fonts = workdir / "fonts"  # a relative path: ':' in C:\\ would break the filter
+    fonts.mkdir(exist_ok=True)
+    shutil.copyfile(captions.FONT_FILE, fonts / captions.FONT_FILE.name)
+    burn = f"ass={ass_file.name}:fontsdir=fonts"
+
     filters = []
     if n == 1:
-        filters.append(f"[0:v]ass={ass_file.name}[v]")
+        filters.append(f"[0:v]{burn}[v]")
     else:
         prev = "[0:v]"
         for i in range(1, n):
-            trans = random.choice(TRANSITIONS)
             offset = i * (per_clip - td)
             label = f"[x{i}]" if i < n - 1 else "[xv]"
             filters.append(
-                f"{prev}[{i}:v]xfade=transition={trans}:duration={td:.3f}:offset={offset:.3f}{label}"
+                f"{prev}[{i}:v]xfade=transition=fade:duration={td:.3f}:offset={offset:.3f}{label}"
             )
             prev = label
-        filters.append(f"[xv]ass={ass_file.name}[v]")
+        filters.append(f"[xv]{burn}[v]")
 
     # Layer the audio: voice at full loudness, music quiet underneath, and the
     # sonic logo playing once at the very start (under the hook). normalize=0

@@ -24,12 +24,7 @@ ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
 from run_daily import OUT_DIR, cleanup, engage, log, recover_orphans, write_result  # noqa: E402
-from src import assemble, captions, longform_gen, tts, visuals  # noqa: E402
-
-FONT_CANDIDATES = [
-    Path("C:/Windows/Fonts/ariblk.ttf"),   # Arial Black
-    Path("C:/Windows/Fonts/arialbd.ttf"),  # Arial Bold
-]
+from src import archive_images, assemble, captions, framing, longform_gen, tts, visuals  # noqa: E402
 
 
 def _longform_config(config: dict) -> dict:
@@ -41,11 +36,8 @@ def _longform_config(config: dict) -> dict:
         "height": int(lf.get("height", 1080)),
         "transition_seconds": 0.4,
     })
-    cfg["captions"].update({
-        "font_size": int(lf.get("font_size", 60)),
-        "hook_font_size": int(lf.get("hook_font_size", 80)),
-        "words_per_chunk": 4,
-    })
+    if lf.get("font_size"):
+        cfg.setdefault("captions", {})["font_size"] = int(lf["font_size"])
     return cfg
 
 
@@ -116,7 +108,7 @@ def _build_segment(name: str, script: str, terms: list, hook: str | None,
     td = float(cfg["video"]["transition_seconds"])
     per_clip = (duration + 0.6 + (n_clips - 1) * td) / n_clips + 0.3
     clips = visuals.fetch_clips(terms[:n_clips], per_clip, cfg, seg_dir, ai_prompts=briefs,
-                                archive_queries=archive)
+                                archive_queries=archive, script=script)
     seg_out = seg_dir / f"{name}.mp4"
     # sonic logo plays once, under the intro's hook — not on every segment
     assemble.build_video(clips, voice, ass_file, cfg, seg_dir, seg_out,
@@ -152,43 +144,25 @@ def _concat_with_music(segments: list, cfg: dict, workdir: Path,
         check=True, capture_output=True)
 
 
-def _make_thumbnail(video: Path, text: str, workdir: Path) -> Path | None:
-    """Grab a clean frame and stamp the thumbnail text on it, brand gold on black."""
-    font = next((f for f in FONT_CANDIDATES if f.exists()), None)
-    if not font:
-        return None
+def _make_thumbnail(seg_dirs: list, text: str, workdir: Path) -> Path | None:
+    """The first good picture of the video with the thumbnail text beside it."""
+    shots = [s for d in seg_dirs for s in archive_images.load_shots(d) if s["image"].exists()]
     thumb = workdir / "thumb.jpg"
-    fontfile = str(font).replace("\\", "/").replace(":", "\\:")
-    safe = text.upper().replace("\\", "").replace("'", "").replace(":", "\\:").replace('"', "")
-    # balance onto two lines when long, and size the font so the widest line
-    # fits the 1280px frame (Arial Black is roughly 0.78 * fontsize per char)
-    words = safe.split()
-    if len(safe) > 14 and len(words) > 1:
-        best = min(range(1, len(words)),
-                   key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))))
-        lines = [" ".join(words[:best]), " ".join(words[best:])]
-    else:
-        lines = [safe]
-    widest = max(len(l) for l in lines)
-    size = max(60, min(150, int(1150 / (0.78 * widest))))
-    border = max(6, size // 14)
-    # classic thumbnail composition: first line pinned top, second pinned bottom,
-    # so the frame's subject stays visible in the middle
-    positions = ["y=60"] if len(lines) == 1 else ["y=60", "y=h-text_h-60"]
-    draws = []
-    for line, ypos in zip(lines, positions):
-        draws.append(
-            f"drawtext=fontfile='{fontfile}':text='{line}':"
-            f"fontcolor=0xF5A623:fontsize={size}:borderw={border}:bordercolor=black:"
-            f"x=(w-text_w)/2:{ypos}"
-        )
-    draw = ",".join(draws)
-    subprocess.run(
-        ["ffmpeg", "-y", "-ss", "6", "-i", str(video),
-         "-vf", f"scale=1280:720,eq=contrast=1.05:saturation=1.25,{draw}",
-         "-frames:v", "1", "-q:v", "3", str(thumb)],
-        check=True, capture_output=True)
-    return thumb if thumb.exists() else None
+    try:
+        if shots:
+            image, focus = shots[0]["image"], shots[0]["focus"]
+        else:  # stock footage only: a frame from before the captions went in
+            clip = next((c for d in seg_dirs for c in sorted(d.glob("raw_*.mp4"))), None)
+            if not clip:
+                return None
+            image, focus = workdir / "thumb_frame.jpg", (0.5, 0.4)
+            subprocess.run(["ffmpeg", "-y", "-ss", "1", "-i", str(clip), "-frames:v", "1",
+                            "-q:v", "2", str(image)], check=True, capture_output=True)
+        framing.thumbnail(image, text, captions.FONT_FILE, thumb, focus)
+    except Exception as e:  # a missing thumbnail never costs the video
+        log(f"    thumbnail failed: {e}")
+        return None
+    return thumb
 
 
 def main() -> int:
@@ -254,12 +228,13 @@ def main() -> int:
 
         if "Chapters:" not in plan["description"]:
             plan["description"] = plan["description"].rstrip() + "\n\nChapters:\n" + "\n".join(chapters)
+        archive_images.add_credits(plan, [workdir / name for name, *_ in parts])
         (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
         log("[LONG] 4/6 Generating thumbnail...")
-        thumb = _make_thumbnail(segments[1] if len(segments) > 1 else out_file,
+        thumb = _make_thumbnail([workdir / name for name, *_ in parts],
                                 plan["thumbnail_text"], workdir)
-        log(f"    thumbnail: {thumb if thumb else 'skipped (no font found)'}")
+        log(f"    thumbnail: {thumb if thumb else 'skipped'}")
 
         url = None
         if args.no_upload or not config.get("upload", {}).get("enabled", True):

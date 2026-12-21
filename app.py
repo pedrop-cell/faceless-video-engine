@@ -126,7 +126,8 @@ def create_app(store: Store, manager: Manager) -> Flask:
             videos=[video_summary(v) for v in store.videos()], issues=store.issues(),
             sources=store.get("source_status", {}),
             last={name: store.get(f"last_{name}", 0) for name in ("pesquisa", "codigo")},
-            keys={"gemini": has_key(), "youtube_api": bool(os.getenv("YOUTUBE_API_KEY", "").strip())},
+            keys={"gemini": has_key(), "pixabay": bool(os.getenv("PIXABAY_API_KEY", "").strip()),
+                  "youtube_api": bool(os.getenv("YOUTUBE_API_KEY", "").strip())},
             youtube={"secret": upload.CLIENT_SECRET.exists(), "connected": upload.TOKEN_FILE.exists(),
                      "connecting": connecting.locked()})
 
@@ -170,7 +171,8 @@ def create_app(store: Store, manager: Manager) -> Flask:
     @app.post("/api/keys")
     def keys():
         data = body()
-        for field, name in (("gemini", "GEMINI_API_KEY"), ("youtube_api", "YOUTUBE_API_KEY")):
+        for field, name in (("gemini", "GEMINI_API_KEY"), ("pixabay", "PIXABAY_API_KEY"),
+                            ("youtube_api", "YOUTUBE_API_KEY")):
             if str(data.get(field) or "").strip():
                 common.set_env_key(name, str(data[field]))
         manager.ask("codigo")

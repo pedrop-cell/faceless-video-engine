@@ -172,6 +172,8 @@ function ajustes() {
   <form id="keys-form"><fieldset><legend>Chaves gratuitas</legend>
     <label class="field">Gemini<input name="gemini" type="password" autocomplete="off" placeholder="${S.keys.gemini ? "Já configurada. Cole outra para trocar." : "Cole a chave aqui"}">
       <small>Escreve, pesquisa e revisa. Crie em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</small></label>
+    <label class="field">Pixabay<input name="pixabay" type="password" autocomplete="off" placeholder="${S.keys.pixabay ? "Já configurada. Cole outra para trocar." : "Recomendada"}">
+      <small>Soma milhões de fotos atuais aos vídeos. Crie a conta grátis e copie a chave em <a href="https://pixabay.com/api/docs/" target="_blank" rel="noopener">pixabay.com/api/docs</a>.</small></label>
     <label class="field">YouTube Data API<input name="youtube_api" type="password" autocomplete="off" placeholder="${S.keys.youtube_api ? "Já configurada. Cole outra para trocar." : "Opcional"}">
       <small>Deixa a Pesquisa ver os vídeos do nicho que mais crescem. Crie em <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">console.cloud.google.com</a>, com a YouTube Data API v3 ativada.</small></label>
     <div><button class="main">Salvar chaves</button></div></fieldset></form>
