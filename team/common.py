@@ -64,7 +64,7 @@ def set_env_key(name: str, value: str) -> None:
 
 def redact(text: str) -> str:
     """Strip API keys from anything that will be stored or shown."""
-    for name in ("GEMINI_API_KEY", "PEXELS_API_KEY", "YOUTUBE_API_KEY"):
+    for name in ("GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY", "YOUTUBE_API_KEY"):
         value = os.getenv(name, "").strip()
         if value:
             text = text.replace(value, "***")

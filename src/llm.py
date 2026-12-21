@@ -51,6 +51,9 @@ def _text(candidate: dict) -> str:
 def _gemini(prompt: str, model: str, api_key: str, images: list | None = None) -> str:
     parts = [{"text": prompt}]
     for image in images or []:
+        if isinstance(image, tuple):  # (label, path): the label comes right before its picture
+            parts.append({"text": image[0]})
+            image = image[1]
         parts.append({"inline_data": {
             "mime_type": "image/jpeg",
             "data": base64.b64encode(Path(image).read_bytes()).decode("ascii")}})
@@ -116,7 +119,8 @@ def generate(prompt: str, config: dict, model: str | None = None,
     """Return raw LLM text for a prompt, retrying and falling back as needed.
 
     model: optional override tried before the configured primary.
-    images: optional JPEG paths the model should look at (Gemini only)."""
+    images: optional JPEG paths, or (label, path) pairs, the model should look at
+    (Gemini only)."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     primary = config.get("llm", {}).get("model", "gemini-flash-latest")
     wanted = [m for m in (model, primary) if m]

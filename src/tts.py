@@ -47,14 +47,20 @@ def _plan_prosody(n: int, base_rate: str) -> list:
 async def _synth(text: str, voice: str, rate: str, pitch: str, out_path: Path) -> list:
     communicate = edge_tts.Communicate(text, voice=voice, rate=rate, pitch=pitch,
                                        boundary="WordBoundary")
-    words = []
+    words, cursor = [], 0
     with open(out_path, "wb") as f:
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 f.write(chunk["data"])
             elif chunk["type"] == "WordBoundary":
+                # the voice reports bare words; captions need the punctuation back
+                at = text.find(chunk["text"], cursor)
+                tail = ""
+                if at >= 0:
+                    cursor = at + len(chunk["text"])
+                    tail = re.match(r"[.,;:!?…]*", text[cursor:]).group()
                 words.append({
-                    "word": chunk["text"],
+                    "word": chunk["text"] + tail,
                     "start": chunk["offset"] / 10_000_000,
                     "end": (chunk["offset"] + chunk["duration"]) / 10_000_000,
                 })

@@ -99,6 +99,8 @@ Copy `.env.example` to `.env` and fill in:
 - **GEMINI_API_KEY**: https://aistudio.google.com/apikey. Scripts and topic selection.
 - **PEXELS_API_KEY**: https://www.pexels.com/api/. Stock footage. Optional; without it the
   pipeline leans on generated visuals and the b-roll cache.
+- **PIXABAY_API_KEY**: https://pixabay.com/api/docs/. Optional; adds current photos to the image
+  banks used when `video.archive_images` is on.
 - **YOUTUBE_API_KEY**: optional, public-stats fallback for the analytics loop.
 
 ### 3. Configure your channel

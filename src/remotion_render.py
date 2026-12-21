@@ -15,6 +15,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from . import captions
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -55,7 +57,7 @@ def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
            music: Path | None, logo: Path | None) -> Path:
     pd = project_dir()
     v = config["video"]
-    cap = config.get("captions", {})
+    look = captions.style(config)
     td = float(v.get("transition_seconds", 0.35))
     total = _probe_duration(voice_mp3) + 0.6
     n = len(raw_clips)
@@ -69,6 +71,7 @@ def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
             dest = stage / f"clip_{i}{Path(clip).suffix or '.mp4'}"
             shutil.copyfile(clip, dest)
             clips_rel.append(f"{stage.name}/{dest.name}")
+        shutil.copyfile(captions.FONT_FILE, stage / "font.ttf")
         shutil.copyfile(voice_mp3, stage / "voice.mp3")
         if music:
             shutil.copyfile(music, stage / "music.mp3")
@@ -81,15 +84,18 @@ def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
             "clips": clips_rel,
             "clipSec": round(per_clip, 3),
             "transitionSec": td,
-            "words": [{"word": w["word"], "start": round(w["start"], 3),
-                       "end": round(w["end"], 3)} for w in words],
-            "hook": hook,
+            "lines": captions.timeline(words, config, hook),
+            "hook": None,
             "captions": {
-                "font": cap.get("font", "Arial Black"),
-                "fontSize": int(cap.get("font_size", 88)),
-                "wordsPerChunk": int(cap.get("words_per_chunk", 3)),
-                "primary": _ass_color_to_hex(cap.get("primary_color", ""), "#ffffff"),
-                "highlight": _ass_color_to_hex(cap.get("highlight_color", ""), "#FFD700"),
+                "font": look["font"],
+                "fontUrl": f"{stage.name}/font.ttf" if look["font"] == captions.FONT_NAME else None,
+                "fontSize": look["size"],
+                "hookSize": look["hook_size"],
+                "marginX": look["margin_x"],
+                "bottom": look["bottom"],
+                "hookBottom": look["hook_bottom"],
+                "primary": _ass_color_to_hex(look["primary"], "#ffffff"),
+                "highlight": _ass_color_to_hex(look["highlight"], "#ffc83c"),
             },
             "voice": f"{stage.name}/voice.mp3",
             "music": f"{stage.name}/music.mp3" if music else None,
@@ -97,6 +103,9 @@ def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
             "logo": f"{stage.name}/logo.mp3" if logo else None,
             "logoVolume": float(config.get("branding", {}).get("sonic_logo_volume", 0.5)),
         }
+        if captions.show_hook(config, hook):
+            number, title = captions.split_hook(hook)
+            props["hook"] = {"number": number, "title": title, "seconds": captions.HOOK_SECONDS}
         props_file = workdir / "remotion_props.json"
         props_file.write_text(json.dumps(props), encoding="utf-8")
 

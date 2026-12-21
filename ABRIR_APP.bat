@@ -9,7 +9,7 @@ if not defined PY (
   pause
   exit /b 1
 )
-%PY% -c "import flask, edge_tts, dotenv, requests, pyflakes, googleapiclient" >nul 2>&1
+%PY% -c "import flask, edge_tts, dotenv, requests, pyflakes, googleapiclient, PIL" >nul 2>&1
 if errorlevel 1 (
   echo Instalando o que falta, so na primeira vez...
   %PY% -m pip install -r requirements.txt --quiet

@@ -73,11 +73,18 @@ Crie um arquivo `.env` na pasta do projeto com:
 
 ```
 GEMINI_API_KEY=sua_chave
+PIXABAY_API_KEY=sua_chave
 PEXELS_API_KEY=sua_chave
 ```
 
 - Gemini: https://aistudio.google.com/apikey (escreve os roteiros).
-- Pexels: https://www.pexels.com/api/ (vídeos de banco de imagens).
+- Pixabay: https://pixabay.com/api/docs/ (fotos atuais; crie a conta e a chave aparece na página).
+  Também dá para colar em **Ajustes** no app.
+- Pexels: https://www.pexels.com/api/ (vídeos de banco de imagens; opcional).
+
+As imagens também vêm, sem chave, da Wikipedia, Wikimedia Commons, Openverse, Metropolitan Museum,
+Cleveland Museum e Biblioteca do Congresso dos EUA. A IA olha as opções de cada cena e escolhe a que
+mostra o que está sendo narrado. Quando a licença pede crédito, o autor entra na descrição do vídeo.
 
 ## 4. Configurar o canal
 
