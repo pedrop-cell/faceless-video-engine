@@ -29,7 +29,7 @@
     "target_seconds": 45,
     "clips_count": 9,
     "transition_seconds": 0.35,
-    "music_volume": 0.06,
+    "music_volume": 0.12,
     "_comment_ai_image_ratio": "0 desliga as imagens de IA. Com archive_images ligado, as cenas sem imagem de arquivo reaproveitam uma imagem anterior do mesmo vídeo.",
     "ai_image_ratio": 0,
     "_comment_ai_style": "The house look of every generated image. The most important setting for a channel with a distinct visual identity. Injected into every image prompt.",

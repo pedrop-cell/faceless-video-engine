@@ -12,7 +12,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
-from src import llm
+from src import llm, music, remotion_render
 
 from .common import CONFIG_FILE, LOG_DIR, ROOT, load_config, python_exe, run
 from .store import Store
@@ -34,6 +34,9 @@ dão resultado errado numa situação que acontece de verdade no uso normal, no 
 nomes, documentação, desempenho e hipóteses improváveis. O programa roda no computador de uma pessoa
 e só ela usa.
 
+Não aponte: programa, biblioteca, chave ou arquivo de configuração que falte no computador (outra
+verificação já cuida disso), falta de internet, nem erro que o programa já deixa aparecer com clareza.
+
 Arquivo {name}:
 {code}
 
@@ -41,6 +44,23 @@ Responda SOMENTE com JSON válido, com no máximo 3 itens, e lista vazia se não
 {{"bugs": [{{"line": "a linha de código exata, copiada do arquivo", "title": "o bug em até 12
 palavras", "scenario": "a situação concreta em que ele acontece e o resultado errado",
 "fix": "a mudança exata no código"}}]}}"""
+
+CONFIRM_PROMPT = """Outro revisor afirma que este código Python tem um bug. Tente provar que ele está
+ERRADO. O bug só é real se você conseguir apontar, no próprio código, o caminho que leva ao resultado
+errado durante o uso normal. Não é bug se: depende de algo faltar no computador (programa, chave,
+internet, configuração); fala de uma opção ou tela que o código não mostra existir; ou o código já
+trata o caso em outro ponto.
+
+Afirmação: {title}
+Cenário: {scenario}
+Linha: {line}
+
+Arquivo {name}:
+{code}
+
+Responda SOMENTE com JSON válido: {{"reason": "sua conclusão em uma frase", "real": true ou false}}"""
+
+REVIEW_VERSION = 2  # raise it when the prompts change, so every file is read again
 
 
 def _files() -> list:
@@ -51,7 +71,7 @@ def _key(*parts) -> str:
     return hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:16]
 
 
-def check_setup() -> list:
+def check_setup(remotion_error: str = "") -> list:
     """(key, severity, title, detail, suggestion) for everything the PC is missing."""
     out = []
     for tool in ("ffmpeg", "ffprobe"):
@@ -62,11 +82,12 @@ def check_setup() -> list:
         out.append(("gemini", "grave", "Falta a chave do Gemini",
                     "As equipes usam o Gemini para pesquisar, escrever e revisar.",
                     "Crie a chave grátis no Google AI Studio e cole em Ajustes."))
-    if not (shutil.which("npx") and (ROOT / "remotion" / "node_modules").exists()):
+    if not remotion_render.available():
         out.append(("remotion", "leve", "O renderizador Remotion não está instalado",
-                    "Os vídeos saem pelo ffmpeg, com animações mais simples.",
-                    "Rode o INSTALAR.bat de novo para instalar o Node.js e o Remotion."))
-    if not any((ROOT / "assets" / "music").rglob("*.mp3")):
+                    "Os vídeos saem pelo ffmpeg, com animações mais simples."
+                    + (f"\n\nÚltima tentativa: {remotion_error}" if remotion_error else ""),
+                    "Clique em Instalar agora. Se o Windows pedir permissão, clique em Sim."))
+    if not music.has_music():
         out.append(("music", "leve", "Os vídeos estão sem trilha sonora",
                     "A pasta assets/music está vazia, então só há a voz.",
                     "Baixe músicas da Biblioteca de Áudio do YouTube e coloque os .mp3 em "
@@ -180,7 +201,7 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
     reviewed = store.get("reviewed_files", {})
     for path in _files():
         code = path.read_text(encoding="utf-8-sig")
-        name, digest = path.relative_to(ROOT).as_posix(), _key(code)
+        name, digest = path.relative_to(ROOT).as_posix(), _key(REVIEW_VERSION, code)
         if len(code) < 200 or reviewed.get(name) == digest:
             continue
         answer = llm.generate_json(BUGS_PROMPT.format(name=name, code=code), config,
@@ -190,6 +211,12 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
             quoted = str(bug.get("line") or "").strip()
             if len(quoted) < 5 or quoted not in rows:
                 continue  # a bug on a line that does not exist is an invented bug
+            # a first reading invents problems; only what survives a sceptic is shown
+            check = llm.generate_json(CONFIRM_PROMPT.format(
+                title=bug.get("title"), scenario=bug.get("scenario"), line=quoted, name=name, code=code),
+                config, model=llm.quality_model(config))
+            if check.get("real") is not True:
+                continue
             key = _key("review", name, quoted)
             seen.add(key)
             store.report_issue(key, f"leitura:{name}", "medio", str(bug.get("title") or "Possível bug"),
@@ -214,7 +241,7 @@ def run_checks(store: Store, config: dict | None) -> int:
             fresh += store.report_issue(key, source, severity, title, detail, suggestion, file)
         store.resolve_missing(source, seen)
 
-    publish("computador", check_setup())
+    publish("computador", check_setup(store.get("remotion_error", "")))
     publish("código", check_static())
     publish("testes", check_tests())
     publish("versão", check_update())

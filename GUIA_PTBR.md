@@ -37,6 +37,10 @@ Como usar:
    Ajustes, para quando há 4 vídeos esperando você, e continua rodando com a janela fechada.
    Para encerrar tudo, desligue o piloto e feche a janela.
 
+O app cria sozinho cinco trilhas originais, livres de direitos autorais, quando a pasta
+`assets/music` está vazia. Para usar as suas, coloque os .mp3 em `assets/music/suspense` e
+`assets/music/chill` e apague as que se chamam `original_`. O volume fica em Ajustes.
+
 Para a Pesquisa ver os vídeos que mais crescem no nicho, crie uma chave gratuita da YouTube Data
 API no Google Cloud (Credenciais > Criar credenciais > Chave de API) e cole em Ajustes.
 

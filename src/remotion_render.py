@@ -25,7 +25,9 @@ def project_dir() -> Path:
 
 def available() -> bool:
     pd = project_dir()
-    return (pd / "package.json").exists() and (pd / "node_modules").exists() \
+    # npm links the command last, so its presence means the install really finished
+    commands = pd / "node_modules" / ".bin"
+    return ((commands / "remotion").exists() or (commands / "remotion.cmd").exists()) \
         and shutil.which("npx") is not None
 
 

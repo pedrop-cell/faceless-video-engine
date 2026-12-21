@@ -28,7 +28,7 @@ os.chdir(ROOT)
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 
 from src import upload  # noqa: E402
-from team import common, creation  # noqa: E402
+from team import common, creation, repair  # noqa: E402
 from team.manager import TEAMS, Manager, has_key  # noqa: E402
 from team.store import DEFAULT_SETTINGS, Store  # noqa: E402
 
@@ -42,6 +42,7 @@ CONFIG_FIELDS = {
     "persona": ("channel_persona", str, 10, 2000),
     "voice": ("tts.voice", str, 5, 80),
     "short_seconds": ("video.target_seconds", int, 20, 170),
+    "music_volume": ("video.music_volume", float, 0, 0.5),
     "long_items": ("longform.items_count", int, 3, 15),
     "long_item_words": ("longform.item_words", int, 60, 400),
 }
@@ -56,7 +57,7 @@ def config_values() -> dict:
         for part in dotted.split("."):
             node = node.get(part, "") if isinstance(node, dict) else ""
         out[name] = node
-    out["privacy"] = config.get("upload", {}).get("privacy", "public")
+    out["privacy"] = config.get("upload", {}).get("privacy", "private")
     return out
 
 
@@ -132,7 +133,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
     # --- teams
     @app.post("/api/ask/<team>")
     def ask(team):
-        if team not in ("pesquisa", "codigo"):
+        if team not in ("pesquisa", "codigo", "remotion"):
             abort(404)
         manager.ask(team)
         return done(True)
@@ -147,9 +148,13 @@ def create_app(store: Store, manager: Manager) -> Flask:
             elif name in TEAM_LIMITS:
                 low, high = TEAM_LIMITS[name]
                 current[name] = min(high, max(low, int(value)))
+            elif name == "privacy":
+                if value not in ("private", "unlisted", "public"):
+                    raise ValueError("Escolha privado, não listado ou público.")
+                changes["upload.privacy"] = value
             elif name in CONFIG_FIELDS:
                 dotted, kind, low, high = CONFIG_FIELDS[name]
-                value = str(value).strip() if kind is str else int(value)
+                value = str(value).strip() if kind is str else kind(value)
                 size = len(value) if kind is str else value
                 if not low <= size <= high:
                     unit = "caracteres" if kind is str else ""
@@ -342,6 +347,8 @@ def main() -> int:
     store = Store()
     manager = Manager(store)
     app = create_app(store, manager)
+    repair.find_node()
+    repair.find_ffmpeg()
     server = make_server("127.0.0.1", args.port, app, threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     manager.start()

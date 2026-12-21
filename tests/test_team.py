@@ -39,6 +39,7 @@ class ProductionTest(unittest.TestCase):
         self.builds = 0
         patches = [
             mock.patch.object(manager, "load_config", lambda: CONFIG),
+            mock.patch.object(manager.Manager, "_prepare", lambda self: None),
             mock.patch.object(manager, "log_error", lambda where: "erro de teste"),
             mock.patch.object(research, "dossier", lambda *a: {"text": "fatos", "links": []}),
             mock.patch.object(creation, "write_plan", lambda v, c: short_plan()),
@@ -228,10 +229,19 @@ class GuardTest(unittest.TestCase):
             file.write_text("value = compute()\n" * 20, encoding="utf-8")
             answer = {"bugs": [{"line": "value = compute()", "title": "real"},
                                {"line": "not in the file()", "title": "inventado"}]}
+            replies = iter([answer, {"real": True}])
             with mock.patch.object(guard, "_files", lambda: [file]), \
-                    mock.patch.object(llm, "generate_json", lambda *a, **k: answer):
+                    mock.patch.object(llm, "generate_json", lambda *a, **k: next(replies)):
                 self.assertEqual(guard.review_next_file(store, CONFIG)[1], 1)
                 self.assertIsNone(guard.review_next_file(store, CONFIG))  # unchanged: not read again
+
+            # a changed file is read again, and a claim the sceptic rejects closes the issue
+            file.write_text("value = compute()\n" * 21, encoding="utf-8")
+            replies = iter([answer, {"real": False}])
+            with mock.patch.object(guard, "_files", lambda: [file]), \
+                    mock.patch.object(llm, "generate_json", lambda *a, **k: next(replies)):
+                self.assertEqual(guard.review_next_file(store, CONFIG)[1], 0)
+            self.assertEqual(store.issues(), [])
 
 
 class LlmTest(unittest.TestCase):
@@ -273,10 +283,59 @@ class AppTest(unittest.TestCase):
             self.assertEqual(bad.status_code, 400)
             update.assert_not_called()
 
+    def test_privacy_is_saved_and_validated(self):
+        with mock.patch.object(common, "update_config") as update:
+            ok = self.web.post("/api/settings", headers=self.headers, json={"privacy": "unlisted"})
+            self.assertEqual(ok.status_code, 200)
+            update.assert_called_once_with({"upload.privacy": "unlisted"})
+            bad = self.web.post("/api/settings", headers=self.headers, json={"privacy": "todos"})
+            self.assertEqual((bad.status_code, update.call_count), (400, 1))
+
     def test_state_never_contains_keys(self):
         with mock.patch.dict("os.environ", GEMINI_API_KEY="AIzaSecret"):
             self.store.event("gestor", "erro com AIzaSecret")
             self.assertNotIn("AIzaSecret", self.web.get("/api/state").text)
+
+
+class PrepareTest(unittest.TestCase):
+    """What the code team fixes on the computer by itself."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.boss = manager.Manager(self.store)
+
+    def prepare(self, music=True, remotion=True, node=True, install=None):
+        with mock.patch.object(manager.music, "has_music", lambda: music), \
+                mock.patch.object(manager.music, "make_all", return_value=5) as make, \
+                mock.patch.object(manager.remotion_render, "available", lambda: remotion), \
+                mock.patch.object(manager.repair, "find_node", lambda: node), \
+                mock.patch.object(manager.repair, "install_remotion", side_effect=install) as setup:
+            self.boss._prepare()
+        return make.call_count, setup.call_count
+
+    def test_each_fix_is_tried_once_by_itself(self):
+        self.assertEqual(self.prepare(music=False, remotion=False), (1, 1))
+        self.assertEqual(self.prepare(music=False, remotion=False), (0, 0))
+
+    def test_without_node_it_waits_for_the_button(self):
+        self.assertEqual(self.prepare(remotion=False, node=False), (0, 0))
+        self.boss.ask("remotion")
+        self.assertEqual(self.prepare(remotion=False, node=False, install=RuntimeError("clique em Sim")), (0, 1))
+        self.assertEqual(self.store.get("remotion_error"), "clique em Sim")
+        self.assertEqual(self.boss.busy, {})
+
+
+class UploadTest(unittest.TestCase):
+    def test_missing_privacy_means_private(self):
+        plan = {"title": "t", "description": "d"}
+        youtube = mock.MagicMock()
+        youtube.videos().insert().next_chunk.return_value = (None, {"id": "x"})
+        with mock.patch.object(app_module.upload, "_credentials"), \
+                mock.patch("googleapiclient.discovery.build", return_value=youtube), \
+                mock.patch("googleapiclient.http.MediaFileUpload"):
+            app_module.upload.upload_video(Path("v.mp4"), plan, {})
+        body = youtube.videos().insert.call_args.kwargs["body"]
+        self.assertEqual(body["status"]["privacyStatus"], "private")
 
 
 class StoreTest(unittest.TestCase):
