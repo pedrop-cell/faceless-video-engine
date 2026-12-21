@@ -57,10 +57,37 @@ def editorial(config: dict) -> dict:
     return {**EDITORIAL_DEFAULTS, **(config.get("editorial") or {})}
 
 
+# Words that mark a drifted call-to-action sentence, in the languages the engine
+# is known to run in (English, Portuguese, Spanish).
+CTA_MARKERS = re.compile(
+    r"\b(subscribe|like and|inscrev\w*|suscr[ií]b\w*|curt[ae]|deixe (o|seu) like)\b",
+    re.IGNORECASE,
+)
+
+
+def language_block(config: dict) -> str:
+    """Prompt block that sets the language of everything the viewer sees.
+
+    Empty when config has no "language" (or it is English), which keeps the
+    original English prompts byte-for-byte. Stock searches and image briefs stay
+    in English because stock libraries and image models match English best.
+    """
+    lang = str(config.get("language") or "").strip()
+    if not lang or lang.lower() in ("en", "english", "en-us", "en-gb"):
+        return ""
+    return (
+        f"\nLanguage: write EVERY viewer-facing field (script, title, description, "
+        f"tags, comment, names, thumbnail_text) in natural, fluent {lang}, as a native "
+        f"narrator would speak it. Adapt examples, units and references to that "
+        f"audience. Keep search_terms and scene_prompts in English. Keep playlist "
+        f"names and the final call-to-action exactly as given.\n"
+    )
+
+
 def enforce_cta(script: str, cta: str = EDITORIAL_DEFAULTS["cta"]) -> str:
     """Guarantee the script ends with the exact CTA, replacing any drifted variant."""
     sentences = re.split(r"(?<=[.!?])\s+", script.strip())
-    while sentences and re.search(r"\b(subscribe|like and)\b", sentences[-1], re.IGNORECASE):
+    while sentences and CTA_MARKERS.search(sentences[-1]):
         sentences.pop()
     sentences.append(cta)
     return " ".join(sentences)
@@ -245,7 +272,7 @@ def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
         target_seconds=target_seconds,
         playlists=", ".join(config.get("playlists", ["Mind Facts"])),
         **common, **ed,
-    )
+    ) + language_block(config)
     plan = llm.generate_json(write_prompt, config, model=qm)
 
     # Pass 3 — critic gate: one revision round; the gate itself must never
