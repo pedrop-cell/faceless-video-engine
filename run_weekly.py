@@ -91,7 +91,7 @@ def _build_segment(name: str, script: str, terms: list, hook: str | None,
         except Exception:
             pass
     voice = seg_dir / "voice.mp3"
-    words = tts.make_voiceover(script, cfg, voice)
+    words = tts.make_voiceover(script, cfg, voice, narrator=workdir / "narrator.txt")
     duration = words[-1]["end"]
     ass_file = seg_dir / "subs.ass"
     captions.build_ass(words, cfg, ass_file, hook=hook)

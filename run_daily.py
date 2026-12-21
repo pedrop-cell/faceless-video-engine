@@ -239,7 +239,7 @@ def main() -> int:
 
         log("2/6 Creating voiceover (edge-tts)...")
         voice_mp3 = workdir / "voice.mp3"
-        words = tts.make_voiceover(plan["script"], config, voice_mp3)
+        words = tts.make_voiceover(plan["script"], config, voice_mp3, narrator=workdir / "narrator.txt")
         duration = words[-1]["end"]
         log(f"    {len(words)} words, {duration:.1f}s")
 

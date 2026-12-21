@@ -15,7 +15,17 @@ import subprocess
 import time
 from pathlib import Path
 
+import aiohttp
 import edge_tts
+
+from . import reserve_voice
+
+# how long a dropped connection is waited out: less when another voice can take over
+OUTAGE_SECONDS, OUTAGE_WITH_RESERVE = 300, 60
+
+
+class VoiceUnavailable(RuntimeError):
+    """The voice service cannot be reached: an internet problem, not a bug."""
 
 
 def _split_sentences(text: str) -> list:
@@ -70,17 +80,29 @@ async def _synth(text: str, voice: str, rate: str, pitch: str, out_path: Path) -
 
 
 def _synth_with_retry(text: str, voice: str, rate: str, pitch: str,
-                      out_path: Path, attempts: int = 4) -> list:
+                      out_path: Path, patience: float, attempts: int = 4) -> list:
     """edge-tts occasionally returns no audio for a perfectly fine sentence;
-    a patient backoff and retry rides out both glitches and short outages."""
-    last = None
-    for attempt in range(attempts):
+    a backoff and retry rides that out. A dropped connection is waited out for
+    longer, because everything already built would be lost with the run."""
+    failures, waited, pause = 0, 0, 5
+    while True:
         try:
             return asyncio.run(_synth(text, voice, rate, pitch, out_path))
-        except Exception as e:
-            last = e
-            time.sleep(6 * (attempt + 1))
-    raise last
+        except (aiohttp.ClientConnectionError, OSError, asyncio.TimeoutError) as e:
+            if waited >= patience:
+                raise VoiceUnavailable(
+                    "Sem conexão com o serviço de voz da Microsoft (speech.platform.bing.com). "
+                    "Confira a internet e, se usar VPN, antivírus ou firewall, se eles não bloqueiam "
+                    "esse endereço. Depois tente de novo.") from e
+            print(f"  Sem conexão com o serviço de voz, nova tentativa em {pause} s", flush=True)
+            time.sleep(pause)
+            waited += pause
+            pause = min(pause * 2, 60)
+        except Exception:
+            failures += 1
+            if failures >= attempts:
+                raise
+            time.sleep(6 * failures)
 
 
 def _duration(path: Path) -> float:
@@ -100,8 +122,40 @@ def _silence(seconds: float, out_path: Path) -> None:
     )
 
 
-def make_voiceover(text: str, config: dict, out_mp3: Path) -> list:
-    """Generate out_mp3 and return [{word, start, end}, ...] timings in seconds."""
+def make_voiceover(text: str, config: dict, out_mp3: Path, narrator: Path) -> list:
+    """Generate out_mp3 and return [{word, start, end}, ...] timings in seconds.
+
+    narrator: a file that remembers which voice this video started with, so a drop in the
+    middle of a long video never changes the narrator halfway."""
+    chosen = narrator.read_text(encoding="utf-8") if narrator.exists() else ""
+    if chosen != "reserve":
+        can_switch = not chosen and reserve_voice.available()
+        try:
+            words = _edge_voiceover(text, config, out_mp3,
+                                    OUTAGE_WITH_RESERVE if can_switch else OUTAGE_SECONDS)
+            narrator.write_text("edge", encoding="utf-8")
+            return words
+        except Exception as e:
+            if not can_switch:
+                raise
+            unreachable = e
+            print(f"  A voz da Microsoft falhou ({type(e).__name__}), tentando a voz reserva do Google",
+                  flush=True)
+    try:
+        words = reserve_voice.speak(text, config, out_mp3)
+    except Exception as e:
+        print(f"  A voz reserva também falhou: {e}", flush=True)
+        if chosen == "reserve":
+            raise VoiceUnavailable(
+                "A voz reserva do Google não respondeu. O limite grátis pode ter acabado por hoje. "
+                "Tente de novo mais tarde.") from e
+        raise unreachable
+    narrator.write_text("reserve", encoding="utf-8")
+    print("  Reserve voice used", flush=True)
+    return words
+
+
+def _edge_voiceover(text: str, config: dict, out_mp3: Path, patience: float) -> list:
     tts_cfg = config.get("tts", {})
     voice = tts_cfg.get("voice", "en-US-AndrewMultilingualNeural")
     base_rate = tts_cfg.get("rate", "+8%")
@@ -111,7 +165,7 @@ def make_voiceover(text: str, config: dict, out_mp3: Path) -> list:
     # pure punctuation would make edge-tts return no audio)
     sentences = [s for s in _split_sentences(text) if re.search(r"[A-Za-z0-9]", s)]
     if not tts_cfg.get("dynamic", True) or len(sentences) < 3:
-        words = _synth_with_retry(text, voice, base_rate, "+0Hz", out_mp3)
+        words = _synth_with_retry(text, voice, base_rate, "+0Hz", out_mp3, patience)
         return words
 
     prosody = _plan_prosody(len(sentences), base_rate)
@@ -123,7 +177,7 @@ def make_voiceover(text: str, config: dict, out_mp3: Path) -> list:
             concat_entries.append(sil)
             cursor += pre_pause
         seg = workdir / f"seg_{i}.mp3"
-        seg_words = _synth_with_retry(sentence, voice, rate, pitch, seg)
+        seg_words = _synth_with_retry(sentence, voice, rate, pitch, seg, patience)
         for w in seg_words:
             all_words.append({"word": w["word"], "start": w["start"] + cursor,
                               "end": w["end"] + cursor})

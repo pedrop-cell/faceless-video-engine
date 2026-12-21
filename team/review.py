@@ -194,6 +194,10 @@ def review_video(video: dict, config: dict) -> dict:
     data, notes, summary = video["data"], [], ""
     path = Path(data["file"])
     problems, info = check_video_file(path, video["kind"], data.get("visuals"))
+    if data.get("reserve_voice"):
+        problems.append(problem(
+            "medio", "audio", "Narrado com a voz reserva do Google, porque a da Microsoft não respondeu. "
+            "O tempo das legendas é aproximado.", "Se preferir a voz de sempre, refaça o vídeo mais tarde."))
     if info.get("duration", 0) >= 10:
         count = 12 if video["kind"] == "long" else 8
         frames = []
