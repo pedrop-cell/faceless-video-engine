@@ -5,6 +5,7 @@ records which ones answered, so one blocked site never stops the research.
 """
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -26,7 +27,13 @@ def queries(config: dict, name: str) -> list:
 
 
 def _get(url: str, **params) -> requests.Response:
-    resp = requests.get(url, headers=HEADERS, params=params or None, timeout=25)
+    """GET with one retry when the site asks to slow down (HTTP 429)."""
+    for attempt in range(2):
+        resp = requests.get(url, headers=HEADERS, params=params or None, timeout=25)
+        if resp.status_code != 429 or attempt:
+            break
+        wait = resp.headers.get("retry-after", "")
+        time.sleep(min(30, int(wait)) if wait.isdigit() else 10)
     resp.raise_for_status()
     return resp
 
@@ -57,7 +64,9 @@ def wikipedia_top(config: dict) -> list:
         try:
             data = _get("https://wikimedia.org/api/rest_v1/metrics/pageviews/top/"
                         f"pt.wikipedia.org/all-access/{day:%Y/%m/%d}").json()
-        except requests.HTTPError:
+        except requests.HTTPError as e:
+            if e.response.status_code != 404:
+                raise
             continue  # yesterday's numbers may not be out yet
         articles = data["items"][0]["articles"]
         break
@@ -80,7 +89,9 @@ def anniversaries(config: dict) -> list:
         day = date.today() + timedelta(days=ahead)
         data = _get("https://pt.wikipedia.org/api/rest_v1/feed/onthisday/events/"
                     f"{day:%m/%d}").json()
-        for ev in data.get("events", [])[:14]:
+        events = data.get("events", [])
+        # listed newest first: step through them so every century gets a chance
+        for ev in events[::max(1, len(events) // 14)][:14]:
             page = (ev.get("pages") or [{}])[0]
             out.append({"source": "Efemérides",
                         "text": f"{day:%d/%m} faz {day.year - ev['year']} anos ({ev['year']}): {ev['text']}",
@@ -168,9 +179,12 @@ def wikipedia_extracts(query: str, limit: int = 3) -> list:
     out = []
     for lang in ("pt", "en"):
         api = f"https://{lang}.wikipedia.org/w/api.php"
-        data = _get(api, action="query", format="json", generator="search", gsrsearch=query,
-                    gsrlimit=limit, prop="extracts|info", inprop="url", explaintext=1,
-                    exlimit="max", exintro=1).json()
+        try:
+            data = _get(api, action="query", format="json", generator="search", gsrsearch=query,
+                        gsrlimit=limit, prop="extracts|info", inprop="url", explaintext=1,
+                        exlimit="max", exintro=1).json()
+        except requests.RequestException:
+            continue  # one language failing must not lose the other
         pages = sorted(((data.get("query") or {}).get("pages") or {}).values(),
                        key=lambda p: p.get("index", 99))
         for page in pages:
