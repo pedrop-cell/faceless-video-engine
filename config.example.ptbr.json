@@ -22,11 +22,11 @@
     "height": 1920,
     "fps": 30,
     "target_seconds": 45,
-    "clips_count": 5,
+    "clips_count": 9,
     "transition_seconds": 0.35,
     "music_volume": 0.06,
-    "_comment_ai_image_ratio": "Balance of AI-generated visuals vs stock footage: 0 is all stock, 1 is all AI.",
-    "ai_image_ratio": 0.5,
+    "_comment_ai_image_ratio": "0 desliga as imagens de IA. Com archive_images ligado, as cenas sem imagem de arquivo reaproveitam uma imagem anterior do mesmo vídeo.",
+    "ai_image_ratio": 0,
     "_comment_ai_style": "The house look of every generated image. The most important setting for a channel with a distinct visual identity. Injected into every image prompt.",
     "ai_style": "pintura histórica cinematográfica, iluminação dramática de fim de tarde, tons sépia e dourados, textura de óleo sobre tela, realista",
     "_comment_renderer": "remotion (default) renders with the Remotion project in remotion/ (needs Node 18+ and one npm install there) and falls back to ffmpeg automatically; set to ffmpeg to skip Remotion entirely.",
@@ -39,7 +39,11 @@
       "old library books",
       "candlelight room",
       "vintage photograph"
-    ]
+    ],
+    "_comment_archive_images": "true: cada cena tenta primeiro uma imagem real de arquivo (Wikimedia Commons, depois Openverse): pinturas, gravuras, mapas e fotos do assunto de verdade. Ideal para história.",
+    "archive_images": true,
+    "_comment_seconds_per_clip": "Vídeo longo: troca de imagem a cada N segundos.",
+    "seconds_per_clip": 5
   },
   "tts": {
     "_comment": "Qualquer voz neural do Edge serve; rode 'edge-tts --list-voices' e procure por pt-BR. Alternativas: pt-BR-FranciscaNeural, pt-BR-ThalitaMultilingualNeural.",

@@ -82,10 +82,6 @@ Step "6/6 Configuração do canal (config.json)"
 $cfgFile = Join-Path $root "config.json"
 if (-not (Test-Path $cfgFile)) {
     $cfg = [IO.File]::ReadAllText((Join-Path $root "config.example.ptbr.json"), $utf8)
-    if ($envText -notmatch "(?m)^PEXELS_API_KEY=\S+") {
-        # sem Pexels, todas as cenas usam imagens geradas por IA
-        $cfg = $cfg -replace '"ai_image_ratio":\s*[0-9.]+', '"ai_image_ratio": 1.0'
-    }
     [IO.File]::WriteAllText($cfgFile, $cfg, $utf8)
     Write-Host "config.json criado a partir do canal de história em português."
 } else { Write-Host "config.json já existe; mantido como está." }

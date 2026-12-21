@@ -195,8 +195,9 @@ Return ONLY valid JSON, no markdown, exactly this shape:
   "music_mood": "exactly one of: suspense, chill — suspense for mysterious/surprising topics, chill for warm/reflective ones",
   "comment": "a short question (under 20 words) to post as the channel's own comment under the video, written to provoke replies and personal stories",
   "playlist": "exactly one of: {playlists}",
-  "search_terms": ["5 stock-video search phrases (2-3 words each), IN CHRONOLOGICAL ORDER matching the script's narrative from hook to ending. Each must be a concrete filmable subject that exists in stock libraries (people, objects, places, actions) — never abstract concepts. e.g. 'woman thinking closeup', 'crowded subway station'"],
-  "scene_prompts": ["5 illustration briefs, one per search term, SAME ORDER. Each describes the single picture that TEACHES what the script is saying during that scene: the subject, what they are doing, and the one visual detail that carries the point, so a viewer watching with the sound off still understands. Turn abstract ideas into physical metaphors. 15-25 words, present tense, no text or lettering in the picture. e.g. 'a man nods along happily with a salesman while faint puppet strings run from the salesman's fingers down to the man's arms'"]
+  "search_terms": ["{n_scenes} stock-video search phrases (2-3 words each), IN CHRONOLOGICAL ORDER matching the script's narrative from hook to ending. Each must be a concrete filmable subject that exists in stock libraries (people, objects, places, actions) — never abstract concepts. e.g. 'woman thinking closeup', 'crowded subway station'"],
+  "scene_prompts": ["{n_scenes} illustration briefs, one per search term, SAME ORDER. Each describes the single picture that TEACHES what the script is saying during that scene: the subject, what they are doing, and the one visual detail that carries the point, so a viewer watching with the sound off still understands. Turn abstract ideas into physical metaphors. 15-25 words, present tense, no text or lettering in the picture. e.g. 'a man nods along happily with a salesman while faint puppet strings run from the salesman's fingers down to the man's arms'"],
+  "archive_queries": ["{n_scenes} archive image searches, one per search term, SAME ORDER, for Wikimedia Commons: name the specific real person, place, event, artwork, document or object on screen at that moment, in English, 2-5 words, the way a museum or encyclopedia would title it (e.g. 'Strasbourg 1518 engraving', 'Paracelsus portrait', 'Lisbon earthquake 1755'). Never generic phrases like 'old city'"]
 }}"""
 
 CRITIC_TEMPLATE = """You are a ruthless editor for a viral YouTube Shorts channel. A viewer
@@ -270,6 +271,7 @@ def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
         research=json.dumps(research, indent=2, ensure_ascii=False),
         target_words=int(target_seconds * 2.6),
         target_seconds=target_seconds,
+        n_scenes=int(config["video"].get("clips_count", 5)),
         playlists=", ".join(config.get("playlists", ["Mind Facts"])),
         **common, **ed,
     ) + language_block(config)

@@ -1,14 +1,17 @@
-"""Background clips: AI-generated scenes interleaved with Pexels stock (free).
+"""Background clips: archive images, AI-generated scenes and Pexels stock (free).
 
 Per search term, even slots get an AI-generated image animated with Ken Burns
 motion (unique visuals no other channel has); odd slots and every AI failure
 use the stock chain — a plain generated background is a last resort only:
+  0. real archive image (Wikimedia Commons, then Openverse) -> Ken Burns clip,
+     when config video.archive_images is true and the plan has archive queries
   1. AI image -> Ken Burns clip (even slots, config video.ai_image_ratio)
   2. Pexels: the exact term (with network retries)
   3. Pexels: the term's first word (broader search)
   4. generic niche terms from config (video.fallback_search_terms)
   5. a random clip from the local b-roll cache (every download is saved there)
-  6. generated animated gradient
+  6. an image already used in this video, re-animated with a different motion
+  7. generated animated gradient
 """
 import os
 import random
@@ -104,14 +107,26 @@ def scene_prompt_list(terms: list, prompts) -> list | None:
     return None
 
 
+def cycle(items, n: int) -> list | None:
+    """Repeat a per-scene list to exactly n entries (None stays None)."""
+    if not items:
+        return None
+    return (list(items) * (n // len(items) + 1))[:n]
+
+
 def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: Path,
-                ai_prompts: list | None = None) -> list:
+                ai_prompts: list | None = None,
+                archive_queries: list | None = None) -> list:
     """Return a list of raw clip paths, one per search term (order preserved).
 
     ai_prompts: optional per-scene illustration briefs (same order as
     search_terms). AI slots render the brief — a full description of what the
     picture must show to carry the narration's meaning — while Pexels keeps
-    the short search term, which is all a stock library can match."""
+    the short search term, which is all a stock library can match.
+
+    archive_queries: optional per-scene archive searches (same order) naming
+    the real person, place, event or artwork; used only when config
+    video.archive_images is true."""
     api_key = os.getenv("PEXELS_API_KEY", "").strip()
     video_cfg = config["video"]
     orientation = "portrait" if video_cfg["height"] > video_cfg["width"] else "landscape"
@@ -121,10 +136,30 @@ def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: 
     used_ids: set = set()
     used_cache: set = set()
     ai_ratio = float(video_cfg.get("ai_image_ratio", 0.5))
+    use_archive = bool(video_cfg.get("archive_images")) and bool(archive_queries)
+    used_archive: set = set()
+    stills: list = []  # every still shown so far, reusable before a blank gradient
+    w, h, fps = video_cfg["width"], video_cfg["height"], video_cfg["fps"]
     for i, term in enumerate(search_terms):
         out = workdir / f"raw_{i}.mp4"
         got = False
-        if ai_ratio > 0 and i % max(1, round(1 / ai_ratio)) == 0:
+        if use_archive and i < len(archive_queries) and str(archive_queries[i]).strip():
+            from . import ai_images, archive_images
+            query = str(archive_queries[i]).strip()
+            raw = workdir / f"archive_{i}_raw"
+            still = workdir / f"still_{i}.jpg"
+            try:
+                if archive_images.fetch_image(query, raw, used_archive):
+                    archive_images.fit_to_frame(raw, w, h, still)
+                    ai_images.ken_burns(still, seconds_each, w, h, fps, out)
+                    stills.append(still)
+                    print(f"  Archive image: '{query}'")
+                    got = True
+            except Exception as e:
+                print(f"  Archive image failed for '{query}': {e}")
+            finally:
+                raw.unlink(missing_ok=True)
+        if not got and ai_ratio > 0 and i % max(1, round(1 / ai_ratio)) == 0:
             from . import ai_images
             img = workdir / f"ai_{i}.jpg"
             brief = ai_prompts[i] if ai_prompts and i < len(ai_prompts) else term
@@ -135,11 +170,10 @@ def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: 
                     ai_images.ken_burns(img, seconds_each, video_cfg["width"],
                                         video_cfg["height"], video_cfg["fps"], out)
                     print(f"  AI-generated visual: '{brief}'")
+                    stills.append(img)
                     got = True
             except Exception as e:
                 print(f"  AI visual failed for '{term}', using stock: {e}")
-            finally:
-                img.unlink(missing_ok=True)  # the clip is what we keep, not the still
         if not got and api_key:
             queries = [term, term.split()[0]] + fallback_terms
             for query in queries:
@@ -153,6 +187,14 @@ def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: 
         if not got and _cache_clip(out, used_cache):
             print(f"  Using cached b-roll for '{term}'")
             got = True
+        if not got and stills:
+            from . import ai_images
+            try:  # a second look at a real picture beats a blank screen
+                ai_images.ken_burns(random.choice(stills), seconds_each, w, h, fps, out)
+                print(f"  Reusing an earlier image for '{term}'")
+                got = True
+            except Exception as e:
+                print(f"  Reuse failed for '{term}': {e}")
         if not got:
             print(f"  Using generated background for '{term}' (last resort)")
             _gradient_clip(seconds_each, i, out, video_cfg["width"], video_cfg["height"], video_cfg["fps"])

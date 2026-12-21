@@ -239,9 +239,12 @@ def main() -> int:
         terms = (plan["search_terms"] * n_clips)[:n_clips]
         briefs = visuals.scene_prompt_list(plan["search_terms"], plan.get("scene_prompts"))
         briefs = (briefs * n_clips)[:n_clips] if briefs else None
+        archive = visuals.scene_prompt_list(plan["search_terms"], plan.get("archive_queries"))
+        archive = visuals.cycle(archive, n_clips)
         # clips overlap during crossfades, so each must be slightly longer (+ margin)
         per_clip = (duration + 0.6 + (n_clips - 1) * td) / n_clips + 0.3
-        clips = visuals.fetch_clips(terms, per_clip, config, workdir, ai_prompts=briefs)
+        clips = visuals.fetch_clips(terms, per_clip, config, workdir, ai_prompts=briefs,
+                                     archive_queries=archive)
 
         log("5/6 Assembling video (ffmpeg)...")
         out_file = OUT_DIR / f"short_{stamp}.mp4"
