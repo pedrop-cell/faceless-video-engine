@@ -11,7 +11,7 @@ from unittest import mock
 
 import app as app_module
 from src import llm, script_gen, visuals
-from team import common, creation, fixer, guard, manager, research, review
+from team import common, creation, fixer, guard, manager, research, review, sources, uninstall, writer
 from team.store import Store
 
 CONFIG = json.loads(common.CONFIG_EXAMPLE.read_text(encoding="utf-8-sig"))
@@ -42,8 +42,10 @@ class ProductionTest(unittest.TestCase):
             mock.patch.object(manager.Manager, "_prepare", lambda self: None),
             mock.patch.object(manager, "log_error", lambda where: "erro de teste"),
             mock.patch.object(research, "dossier", lambda *a: {"text": "fatos", "links": []}),
-            mock.patch.object(creation, "write_plan", lambda v, c: short_plan()),
-            mock.patch.object(creation, "naturalize", lambda plan, *a: {**plan, "fixed": True}),
+            mock.patch.object(writer, "write_plan", lambda v, c: short_plan()),
+            mock.patch.object(writer, "rewrite", lambda plan, *a: {**plan, "fixed": True}),
+            mock.patch.object(writer, "learn_pace"),
+            mock.patch.object(creation, "record", lambda *a: 45.0),
             mock.patch.object(creation, "produce", self.produce),
             mock.patch.object(review, "review_script", lambda v, c: GOOD),
             mock.patch.object(review, "review_video", lambda v, c: GOOD),
@@ -73,6 +75,11 @@ class ProductionTest(unittest.TestCase):
         self.assertTrue(video["data"]["plan"]["fixed"])
         self.assertEqual((video["status"], self.builds), ("waiting", 1))
 
+    def test_a_correction_that_does_not_answer_does_not_stop_the_video(self):
+        with mock.patch.object(review, "review_script", lambda v, c: BAD), \
+                mock.patch.object(writer, "rewrite", side_effect=RuntimeError("fora do ar")):
+            self.assertEqual(self.run_one()["status"], "waiting")
+
     def test_hopeless_script_and_video_still_end_with_the_person(self):
         with mock.patch.object(review, "review_script", lambda v, c: BAD), \
                 mock.patch.object(review, "review_video", lambda v, c: BAD):
@@ -94,7 +101,7 @@ class ProductionTest(unittest.TestCase):
         self.assertEqual([f["problem"] for f in video["data"]["fixes"]], ["Cena 0 errada"])
 
     def test_repairs_stop_and_only_what_was_solved_is_claimed(self):
-        verdicts = iter([self.defect(scene=1), self.defect(scene=2), self.defect(scene=2)])
+        verdicts = iter([self.defect(scene=1)] + [self.defect(scene=2)] * manager.MAX_REPAIRS)
         with mock.patch.object(review, "review_video", lambda v, c: next(verdicts)), \
                 mock.patch.object(creation, "repair", return_value=True):
             video = self.run_one()
@@ -125,7 +132,7 @@ class ProductionTest(unittest.TestCase):
             video = self.run_one()
         self.assertEqual(video["status"], "failed")
         self.assertTrue(self.boss.retry(video["id"]))
-        with mock.patch.object(creation, "write_plan", side_effect=AssertionError("roteiro refeito")):
+        with mock.patch.object(writer, "write_plan", side_effect=AssertionError("roteiro refeito")):
             self.boss._production_loop()
         self.assertEqual(self.store.video(video["id"])["status"], "waiting")
 
@@ -137,6 +144,40 @@ class ProductionTest(unittest.TestCase):
         self.assertTrue(video["data"]["plan"]["fixed"])
         self.assertNotIn("feedback", video["data"])
         self.assertEqual((video["status"], self.builds), ("waiting", 2))
+
+    def test_script_is_adjusted_until_the_voice_lasts_what_was_asked(self):
+        lengths, checks = iter([20.0, 60.0, 44.0]), []
+        with mock.patch.object(creation, "record", lambda *a: next(lengths)), \
+                mock.patch.object(review, "review_script", lambda v, c: checks.append(1) or GOOD), \
+                mock.patch.object(writer, "fit_length", lambda plan, *a: {**plan, "script": plan["script"] + " x"}):
+            video = self.run_one()
+        self.assertEqual((video["data"]["plan"]["script"][-4:], video["data"]["seconds"], self.builds), (" x x", 44.0, 1))
+        self.assertEqual(len(checks), 2)  # the new sentences were checked too
+
+    def test_the_voice_makes_up_the_last_seconds(self):
+        lengths = iter([52.0, 45.0])
+        with mock.patch.object(creation, "record", lambda *a: next(lengths)), \
+                mock.patch.object(writer, "fit_length", lambda plan, *a: plan):  # nothing more to cut
+            video = self.run_one()
+        self.assertEqual((video["data"]["plan"]["rate_shift"], video["data"]["seconds"]), (12, 45.0))
+
+    def test_waits_for_the_daily_limit_instead_of_writing_badly(self):
+        limit = llm.DailyLimit(time.time() + 3600)
+        with mock.patch.object(writer, "write_plan", side_effect=limit) as write:
+            video = self.run_one()
+            self.boss._production_loop()
+        self.assertEqual((video["status"], write.call_count), ("queued", 1))
+        self.assertIn("limite grátis", video["error"])
+        self.store.set("paused_until", time.time() - 1)
+        self.boss._production_loop()
+        self.assertEqual(self.store.video(video["id"])["status"], "waiting")
+
+    def test_remake_starts_from_the_research(self):
+        video = self.run_one()
+        self.assertTrue(self.boss.remake(video["id"]))
+        self.assertEqual(self.store.video(video["id"])["data"], {})
+        self.boss._production_loop()
+        self.assertEqual((self.store.video(video["id"])["status"], self.builds), ("waiting", 2))
 
     def test_cancel_while_working(self):
         def cancelled_build(video, on_line, cancelled):
@@ -214,32 +255,105 @@ class ResearchTest(unittest.TestCase):
         self.assertEqual((first["score"], second["data"]["scores"]["trend"]), (10.0, 3.0))
 
 
-class ScriptTest(unittest.TestCase):
-    def rewrite(self, plan, blocks):
-        with mock.patch.object(llm, "generate_json", lambda *a, **k: {"blocks": blocks}):
-            return creation.naturalize(plan, CONFIG)
+class DossierTest(unittest.TestCase):
+    def test_each_chapter_brings_its_own_sources(self):
+        def article(title, lang, size):
+            return None if title == "Nada" else {"title": title, "url": f"http://{lang}/{title}", "lang": lang,
+                                                 "text": f"fatos de {title} " * 400, "en": "Velcro"}
+        plan = {"format": "lista", "chapters": [
+            {"name": "Sem fonte", "wiki_pt": "Nada"}, {"name": "Velcro", "wiki_pt": "Velcro", "focus": "o cachorro"},
+            {"name": "Outro", "wiki_pt": "Outro"}]}
+        config = {**CONFIG, "longform": {"items_count": 2}}
+        with mock.patch.object(sources, "wikipedia_article", article), \
+                mock.patch.object(sources, "wikipedia_extracts", return_value=[]), \
+                mock.patch.object(llm, "search_web", side_effect=RuntimeError), \
+                mock.patch.object(llm, "generate_json", return_value=plan):
+            found = research.dossier("Invenções", "", "long", config)
+        self.assertEqual([c["name"] for c in found["chapters"]], ["Velcro", "Outro"])
+        self.assertEqual((found["format"], found["chapters"][0]["wiki"]), ("lista", "Velcro"))
+        self.assertIn("fatos de Outro", found["text"])
 
-    def test_rewrite_keeps_structure_and_call_to_action(self):
-        new = self.rewrite(long_plan(), ["Um dois três quatro cinco."] * 3 + ["Acabou por hoje, até a próxima história do canal."])
-        self.assertEqual(new["items"][1]["script"], "Um dois três quatro cinco.")
+
+def spoken(n: int) -> str:
+    return " ".join(["palavra"] * n) + "."
+
+
+class ScriptTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(writer, "PACE_FILE", Path(tempfile.mkdtemp()) / "pace.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def answer(self, *answers):
+        replies = iter(answers)
+        return mock.patch.object(llm, "generate_json", lambda *a, **k: next(replies))
+
+    def test_one_broken_block_does_not_lose_the_good_ones(self):
+        plan = long_plan()
+        with self.answer({"blocks": {"2": "Seis palavras novas neste bloco aqui.", "3": "curto", "9": "x", "4": 5}}):
+            new = writer.rewrite(plan, CONFIG, [review.problem("medio", "ritmo", "lento")])
+        self.assertEqual([i["script"] for i in new["items"]],
+                         ["Seis palavras novas neste bloco aqui.", plan["items"][1]["script"]])
         self.assertTrue(new["outro"]["script"].endswith(CTA))
 
-    def test_broken_rewrite_is_refused(self):
-        plan = long_plan()
-        self.assertEqual(self.rewrite(plan, ["só um bloco"]), plan)
-        self.assertEqual(self.rewrite(plan, ["curto", "curto", "curto", "curto"]), plan)
+    def test_correction_may_change_the_title(self):
+        with self.answer({"title": "Um título bem melhor"}):
+            fixed = writer.rewrite({**short_plan(), "title": "Ruim #Shorts"}, CONFIG,
+                                   [review.problem("medio", "titulo", "fraco")])
+        self.assertEqual(fixed["title"], "Um título bem melhor #Shorts")
 
-    def test_verdict_is_computed_from_problems(self):
+    def test_pace_is_learned_from_the_recording(self):
+        writer.learn_pace({"script": spoken(100)}, 50, CONFIG)
+        self.assertEqual(writer.pace(CONFIG), 2.0)
+        writer.learn_pace({"script": spoken(100)}, 1, CONFIG)  # a broken recording
+        self.assertEqual(writer.pace(CONFIG), 2.0)
+        self.assertEqual(sum(writer.word_goals(1, "short", CONFIG)), 90)
+
+    def test_length_is_brought_to_what_was_asked(self):
+        config = {**CONFIG, "longform": {"target_minutes": 4}}
+        goals = writer.word_goals(4, "long", config)
+        self.assertAlmostEqual(sum(goals), 4 * 60 * writer.DEFAULT_PACE, delta=2)
+        plan = {**long_plan(), "intro": {"script": spoken(goals[0])}}
+        # the first answer misses one block: it is measured, and asked for again
+        with self.answer({"blocks": {"2": spoken(goals[1]), "3": spoken(60), "4": spoken(goals[3]), "1": "fora"}},
+                         {"blocks": {"3": spoken(goals[2])}}):
+            new = writer.fit_length(plan, "long", config, "")
+        total = sum(len(p["script"].split()) for _, p in common.script_parts(new))
+        self.assertLess(abs(total - sum(goals)), 0.05 * sum(goals))
+
+    def test_writes_a_long_story_in_parts(self):
+        chapters = [{"name": n, "focus": "f", "sources": [], "wiki": n} for n in "AB"]
+        video = {"kind": "long", "topic": "Tema", "data": {"dossier": {"format": "historia", "chapters": chapters, "text": "x"}}}
+        good = {"title": "T", "blocks": ["um", "dois", "três", "quatro"], "playlist": "inventada"}
+        with self.answer({"blocks": ["só um"]}, good), mock.patch.object(writer, "fit_length", lambda plan, *a: plan):
+            plan = writer.write_plan(video, CONFIG)
+        self.assertEqual([(i["name"], i["script"], i["wiki"]) for i in plan["items"]], [("A", "dois", "A"), ("B", "três", "B")])
+        self.assertEqual((plan["format"], plan["playlist"]), ("historia", CONFIG["playlists"][0]))
+        self.assertEqual(plan["outro"]["script"], f"quatro {CTA}")
+
+
+class VerdictTest(unittest.TestCase):
+    def scenes(self, n, severity="grave"):
+        return [review.problem(severity, "imagem", "x", action="cena", scenes=[i]) for i in range(n)]
+
+    def test_a_few_wrong_pictures_do_not_zero_a_long_video(self):
+        verdict = review.report(self.scenes(5), scenes=100)
+        self.assertEqual((verdict["score"], verdict["passed"]), (9.5, True))
+        self.assertFalse(review.report(self.scenes(30), scenes=100)["passed"])
+        self.assertEqual(review.report(self.scenes(10), scenes=10)["score"], 0)
+
+    def test_what_ruins_the_whole_video_still_fails_it(self):
+        self.assertFalse(review.report([review.problem("grave", "audio", "sem som")], scenes=100)["passed"])
         self.assertFalse(BAD["passed"])
         self.assertTrue(review.report([review.problem("leve", "x", "y")])["passed"])
 
-    def test_correction_may_change_the_title(self):
-        answer = {"blocks": [short_plan()["script"]], "title": "Um título bem melhor"}
-        with mock.patch.object(llm, "generate_json", lambda *a, **k: answer):
-            plan = {**short_plan(), "title": "Ruim #Shorts"}
-            self.assertEqual(creation.naturalize(plan, CONFIG)["title"], "Ruim #Shorts")
-            fixed = creation.naturalize(plan, CONFIG, [review.problem("medio", "titulo", "fraco")])
-        self.assertEqual(fixed["title"], "Um título bem melhor #Shorts")
+    def test_only_proven_errors_are_grave(self):
+        raw = {"problems": [
+            {"type": "fato", "severity": "grave", "quote": "em 1518", "source": "aconteceu em julho de 1519", "problem": "a"},
+            {"type": "fato", "severity": "grave", "quote": "em 1518", "source": "inventei esta fonte agora", "problem": "b"},
+            {"type": "ritmo", "severity": "medio", "quote": "frase que não existe", "problem": "c"}]}
+        kept = review._proven(raw, "Foi em 1518.", "Isso aconteceu em julho de 1519.")["problems"]
+        self.assertEqual([(p["problem"], p["severity"]) for p in kept], [("a", "grave"), ("b", "medio")])
 
 
 class RestartTest(unittest.TestCase):
@@ -418,15 +532,86 @@ class GuardTest(unittest.TestCase):
 
 
 class LlmTest(unittest.TestCase):
+    def setUp(self):
+        for patcher in (mock.patch.dict("os.environ", GEMINI_API_KEY="AIzaSecret"),
+                        mock.patch.object(llm, "LIMITS_FILE", Path(tempfile.mkdtemp()) / "limits.json"),
+                        mock.patch.object(llm.time, "sleep"), mock.patch.object(llm, "_pollinations", lambda p: "ok")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def ask(self, reply, **options):
+        def post(url, **_):
+            self.asked.append(url)
+            return reply(url)
+        self.asked = []
+        with mock.patch.object(llm.requests, "post", post):
+            return llm.generate("oi", CONFIG, **options)
+
+    @staticmethod
+    def good(url):
+        return mock.Mock(status_code=200, json=lambda: {"candidates": [{"content": {"parts": [{"text": url}]}}]})
+
+    @staticmethod
+    def used_up(url):
+        return mock.Mock(status_code=429, text='"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"')
+
     def test_key_stays_out_of_urls_and_refusals_are_not_retried(self):
-        reply = mock.Mock(status_code=400, text="API key not valid")
-        with mock.patch.dict("os.environ", GEMINI_API_KEY="AIzaSecret"), \
-                mock.patch.object(llm.requests, "post", return_value=reply) as post, \
-                mock.patch.object(llm.time, "sleep"), mock.patch.object(llm, "_pollinations", lambda p: "ok"):
-            self.assertEqual(llm.generate("oi", CONFIG), "ok")
-        self.assertNotIn("AIzaSecret", str([c.args for c in post.call_args_list]))
-        models = [c.args[0] for c in post.call_args_list]
-        self.assertEqual(len(models), len(set(models)))
+        self.assertEqual(self.ask(lambda url: mock.Mock(status_code=400, text="API key not valid")), "ok")
+        self.assertNotIn("AIzaSecret", str(self.asked))
+        self.assertEqual(len(self.asked), len(set(self.asked)))
+
+    def test_good_models_write_and_light_ones_do_the_rest(self):
+        self.assertIn(llm.WRITERS[0], self.ask(self.good, best=True))
+        self.assertIn(llm.WORKERS[0], self.ask(self.good))
+
+    def test_a_used_up_model_is_not_asked_again_today(self):
+        first = llm.WRITERS[0]
+        self.assertIn(llm.WRITERS[1], self.ask(
+            lambda url: self.used_up(url) if first in url else self.good(url), best=True))
+        self.ask(self.good, best=True)
+        self.assertNotIn(first, str(self.asked))
+        with self.assertRaises(llm.DailyLimit):
+            self.ask(self.used_up, best=True, strict=True)
+        self.assertNotIn(llm.WORKERS[0], str(self.asked))
+
+    def test_the_minute_limit_is_waited_out(self):
+        replies = iter([mock.Mock(status_code=429, text='"retryDelay": "31s"'), None])
+        self.ask(lambda url: next(replies) or self.good(url))
+        llm.time.sleep.assert_called_once_with(32)
+
+    def test_reset_time(self):
+        self.assertEqual([llm.next_reset(h * 3600) / 3600 for h in (0, 7.9, 8, 23)], [8, 8, 32, 32])
+
+
+class UninstallTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()) / "canal açaí"
+        for name in ("app.py", "run_daily.py", "run_weekly.py", "team/uninstall.py", "library/1/video.mp4", "minhas fotos/a.jpg"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("x")
+
+    def test_shows_what_will_be_lost(self):
+        info = uninstall.inventory(self.root)
+        self.assertEqual((info["videos"], info["others"], info["problem"]), (1, ["minhas fotos"], ""))
+
+    def test_deletes_the_folder_and_nothing_beside_it(self):
+        beside = self.root.parent / "outro.txt"
+        beside.write_text("x")
+        with mock.patch.object(uninstall.time, "sleep"), mock.patch.object(uninstall, "_tell"), \
+                mock.patch.object(uninstall, "_app_open", return_value=False), \
+                mock.patch.object(uninstall, "_remove_from_windows"):
+            self.assertEqual(uninstall.delete(self.root, 1), 0)
+        self.assertEqual((self.root.exists(), beside.exists()), (False, True))
+
+    def test_refuses_other_folders_and_an_open_app(self):
+        with mock.patch.object(uninstall.time, "sleep"), mock.patch.object(uninstall, "_tell"), \
+                mock.patch.object(uninstall.Path, "home", return_value=self.root):
+            self.assertTrue(uninstall.problem_with(self.root))
+            self.assertEqual(uninstall.delete(self.root.parent, 1), 1)
+        with mock.patch.object(uninstall.time, "sleep"), mock.patch.object(uninstall, "_tell"), \
+                mock.patch.object(uninstall, "_app_open", return_value=True):
+            self.assertEqual(uninstall.delete(self.root, 1), 1)
+        self.assertTrue((self.root / "app.py").exists())
 
 
 class AppTest(unittest.TestCase):
@@ -463,6 +648,15 @@ class AppTest(unittest.TestCase):
             update.assert_called_once_with({"upload.privacy": "unlisted"})
             bad = self.web.post("/api/settings", headers=self.headers, json={"privacy": "todos"})
             self.assertEqual((bad.status_code, update.call_count), (400, 1))
+
+    def test_uninstall_needs_the_word(self):
+        with mock.patch.object(uninstall, "start") as start:
+            self.assertEqual(self.web.post("/api/uninstall", json={"confirm": "APAGAR"}).status_code, 403)
+            self.assertEqual(self.web.post("/api/uninstall", headers=self.headers, json={}).status_code, 400)
+            start.assert_not_called()
+            path = "http://127.0.0.1:8765/api/uninstall"
+            self.assertEqual(self.web.post(path, headers=self.headers, json={"confirm": "apagar"}).status_code, 200)
+            start.assert_called_once_with(port=8765)
 
     def test_state_never_contains_keys(self):
         with mock.patch.dict("os.environ", GEMINI_API_KEY="AIzaSecret"):

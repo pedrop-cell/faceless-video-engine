@@ -259,7 +259,6 @@ def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
         print(f"    performance signal skipped: {exc}")
         performance = "(no performance data yet — pick purely on the scoring rules)"
     ed = editorial(config)
-    qm = llm.quality_model(config)
     common = dict(
         niche=config["niche"],
         persona=config["channel_persona"],
@@ -274,7 +273,7 @@ def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
     )
     if forced_topic:
         research_prompt += f"\n\nOverride: the finding MUST be about: {forced_topic}"
-    research = llm.generate_json(research_prompt, config, model=qm)
+    research = llm.generate_json(research_prompt, config, best=True)
     print(f"    research: {research.get('topic')} | {str(research.get('result'))[:90]}")
 
     # Pass 2 — write the script strictly from the researched facts.
@@ -282,17 +281,17 @@ def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
         research=json.dumps(research, indent=2, ensure_ascii=False),
         target_words=int(target_seconds * 2.6),
         target_seconds=target_seconds,
-        n_scenes=int(config["video"].get("clips_count", 5)),
+        n_scenes=int(config["video"].get("clips_count", 9)),
         playlists=", ".join(config.get("playlists", ["Mind Facts"])),
         **common, **ed,
     ) + language_block(config)
-    plan = llm.generate_json(write_prompt, config, model=qm)
+    plan = llm.generate_json(write_prompt, config, best=True)
 
     # Pass 3 — critic gate: one revision round; the gate itself must never
     # break an unattended run, so any failure here ships the current draft.
     try:
         review = llm.generate_json(
-            CRITIC_TEMPLATE.format(script=plan.get("script", "")), config, model=qm)
+            CRITIC_TEMPLATE.format(script=plan.get("script", "")), config, best=True)
         if str(review.get("verdict", "pass")).strip().lower() == "pass":
             print(f"    critic: pass | learns: {str(review.get('learned'))[:90]}")
         else:
@@ -302,7 +301,7 @@ def generate_video_plan(config: dict, forced_topic: str | None = None) -> dict:
                 + json.dumps(review, indent=2, ensure_ascii=False)
                 + "\nRewrite the video fixing every point in the critique. "
                   "Same JSON shape, all the same rules.")
-            plan = llm.generate_json(retry_prompt, config, model=qm)
+            plan = llm.generate_json(retry_prompt, config, best=True)
     except Exception as exc:
         print(f"    critic gate skipped: {exc}")
     for key in ("topic", "title", "description", "tags", "script", "search_terms"):

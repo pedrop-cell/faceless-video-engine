@@ -192,3 +192,27 @@ def wikipedia_extracts(query: str, limit: int = 3) -> list:
                 out.append({"title": f"Wikipedia ({lang}): {page['title']}",
                             "url": page.get("fullurl", ""), "text": page["extract"][:2500]})
     return out
+
+
+def _body(text: str) -> str:
+    """The article without the closing sections that only list references."""
+    return re.split(r"\n==+ *(?:Referências|Notas|Ver também|Bibliografia|Ligações externas|References|Notes|"
+                    r"See also|Bibliography|External links|Further reading|Citations)\b", text)[0]
+
+
+def wikipedia_article(title: str, lang: str, size: int) -> dict | None:
+    """One whole article by its title, or by search when no article has that exact name.
+    Returns {"title", "url", "text", "lang", "en"}; en is the same article's English title."""
+    api = f"https://{lang}.wikipedia.org/w/api.php"
+    ask = dict(action="query", format="json", prop="extracts|info|langlinks|pageprops", inprop="url",
+               explaintext=1, exlimit=1, lllang="en", ppprop="disambiguation", redirects=1)
+    for which in ({"titles": title}, {"generator": "search", "gsrsearch": title, "gsrlimit": 1}):
+        pages = ((_get(api, **ask, **which).json().get("query") or {}).get("pages") or {}).values()
+        for page in pages:
+            text = _body(page.get("extract") or "").strip()
+            if len(text) < 300 or "disambiguation" in (page.get("pageprops") or {}):
+                continue
+            links = page.get("langlinks") or [{}]
+            return {"title": page["title"], "url": page.get("fullurl", ""), "lang": lang, "text": text[:size],
+                    "en": page["title"] if lang == "en" else links[0].get("*", "")}
+    return None

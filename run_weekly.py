@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
 from run_daily import OUT_DIR, cleanup, engage, log, recover_orphans, write_result  # noqa: E402
-from src import archive_images, assemble, captions, framing, longform_gen, tts, visuals  # noqa: E402
+from src import archive_images, assemble, captions, framing, longform_gen, scenes, tts, visuals  # noqa: E402
 
 
 def _longform_config(config: dict) -> dict:
@@ -77,57 +77,74 @@ def _find_resumable(wanted: dict | None = None) -> Path | None:
     return max(candidates)[2]
 
 
-def _build_segment(name: str, script: str, terms: list, hook: str | None,
-                   cfg: dict, workdir: Path, scene_prompts: list | None = None,
-                   archive_queries: list | None = None) -> Path:
-    """One countdown segment = one mini video through the normal engine, no music."""
+def _record_segment(name: str, script: str, cfg: dict, workdir: Path) -> dict:
+    """The voice of one segment: {"dir", "words", "seconds"}."""
     seg_dir = workdir / name
     seg_dir.mkdir(parents=True, exist_ok=True)
-    done = seg_dir / f"{name}.mp4"
-    if done.exists():  # resume: an earlier interrupted run already built this one
+    voice = seg_dir / "voice.mp3"
+    before = voice.stat().st_mtime_ns if voice.exists() else 0
+    words = tts.make_voiceover(script, cfg, voice, narrator=workdir / "narrator.txt")
+    if voice.stat().st_mtime_ns != before:
+        (seg_dir / f"{name}.mp4").unlink(missing_ok=True)  # built with another narration
+    return {"dir": seg_dir, "words": words, "seconds": _probe(voice) + 0.6}  # the tail build_video leaves
+
+
+def _build_segment(name: str, part: dict, article: str, hook: str | None, cfg: dict) -> Path:
+    """One segment = one mini video through the normal engine, no music."""
+    seg_dir = part["dir"]
+    seg_out = seg_dir / f"{name}.mp4"
+    if seg_out.exists():  # resume: an earlier interrupted run already built this one
         try:
-            _probe(done)
-            return done
+            _probe(seg_out)
+            return seg_out
         except Exception:
             pass
-    voice = seg_dir / "voice.mp3"
-    words = tts.make_voiceover(script, cfg, voice, narrator=workdir / "narrator.txt")
-    duration = words[-1]["end"]
     ass_file = seg_dir / "subs.ass"
-    captions.build_ass(words, cfg, ass_file, hook=hook)
-    # Shorts-style pacing: a fresh clip roughly every 9-10 seconds, never a long
-    # static shot. Terms repeat if needed; used_ids in visuals prevents dupes.
-    n_clips = max(1, round(duration / float(cfg["video"].get("seconds_per_clip", 9.5))))
-    briefs = visuals.scene_prompt_list(terms, scene_prompts)
-    archive = visuals.scene_prompt_list(terms, archive_queries)
-    terms = (list(terms) * ((n_clips // max(1, len(terms))) + 1))[:n_clips] if terms else []
-    if briefs:  # cycled with the same formula so brief i still narrates clip i
-        briefs = (briefs * ((n_clips // max(1, len(briefs))) + 1))[:n_clips]
-    if archive:  # same cycling, so query i still matches clip i
-        archive = (archive * ((n_clips // max(1, len(archive))) + 1))[:n_clips]
-    td = float(cfg["video"]["transition_seconds"])
-    per_clip = (duration + 0.6 + (n_clips - 1) * td) / n_clips + 0.3
-    clips = visuals.fetch_clips(terms[:n_clips], per_clip, cfg, seg_dir, ai_prompts=briefs,
-                                archive_queries=archive, script=script)
-    seg_out = seg_dir / f"{name}.mp4"
+    captions.build_ass(part["words"], cfg, ass_file, hook=hook)
+    clips = visuals.fetch_clips(part["shots"], part["scenes"], cfg, seg_dir, about=part["about"], article=article)
     # sonic logo plays once, under the intro's hook — not on every segment
-    assemble.build_video(clips, voice, ass_file, cfg, seg_dir, seg_out,
+    assemble.build_video(clips, part["scenes"], seg_dir / "voice.mp3", ass_file, cfg, seg_dir, seg_out,
                          with_music=False, with_logo=(name == "intro"),
-                         words=words, hook=hook)
+                         words=part["words"], hook=hook)
     return seg_out
+
+
+def _signature(path: Path) -> str:
+    """What must be equal in two files for them to be joined without encoding again."""
+    return subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_name,width,height,pix_fmt,color_range,r_frame_rate,time_base,sample_rate,channels",
+         "-of", "csv", str(path)], capture_output=True, text=True, check=True).stdout
+
+
+def _stitch(segments: list, cfg: dict, workdir: Path, out: Path) -> None:
+    """Join the segments. When Remotion fails on one of them ffmpeg builds it, and the two write
+    different clocks: joined as they are, the video came out stretched to several times its length."""
+    if len({_signature(p) for p in segments}) == 1:
+        concat_list = workdir / "concat.txt"
+        concat_list.write_text("".join(f"file '{p.as_posix()}'\n" for p in segments), encoding="utf-8")
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(out)],
+                       check=True, capture_output=True)
+        if abs(_probe(out) - sum(map(_probe, segments))) < 1 + 0.1 * len(segments):
+            return
+    log("    segments differ, encoding them together")
+    v = cfg["video"]
+    same = "".join(
+        f"[{i}:v]scale={v['width']}:{v['height']},setsar=1,fps={v['fps']},format=yuv420p[v{i}];"
+        f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}];" for i in range(len(segments)))
+    joined = "".join(f"[v{i}][a{i}]" for i in range(len(segments)))
+    subprocess.run(
+        ["ffmpeg", "-y", *[arg for p in segments for arg in ("-i", str(p))], "-filter_complex",
+         f"{same}{joined}concat=n={len(segments)}:v=1:a=1[v][a]", "-map", "[v]", "-map", "[a]",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-c:a", "aac", "-b:a", "192k", str(out)],
+        check=True, capture_output=True)
 
 
 def _concat_with_music(segments: list, cfg: dict, workdir: Path,
                        out_file: Path, music_mood: str | None) -> None:
     """Stitch segments, then lay one continuous quiet music bed under everything."""
-    concat_list = workdir / "concat.txt"
-    concat_list.write_text(
-        "".join(f"file '{p.as_posix()}'\n" for p in segments), encoding="utf-8")
     stitched = workdir / "stitched.mp4"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-         "-c", "copy", str(stitched)],
-        check=True, capture_output=True)
+    _stitch(segments, cfg, workdir, stitched)
 
     music = assemble._pick_music(music_mood)
     if not music:
@@ -174,6 +191,8 @@ def main() -> int:
                         help="write a JSON summary of the finished build here (used by the app)")
     parser.add_argument("--work-dir", default=None,
                         help="build here and keep the files, so a later run redoes only what is missing")
+    parser.add_argument("--voice-only", action="store_true",
+                        help="only record the narration and write its length to --result-file")
     args = parser.parse_args()
 
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
@@ -205,23 +224,32 @@ def main() -> int:
             (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
         log("[LONG] 2/6 Building segments...")
-        segments, chapters, scenes, cursor = [], [], [], 0.0
+        # a countdown numbers its items on screen; one continuous story only names its chapters
+        numbered = plan.get("format", "lista") == "lista"
         parts = [("intro", plan["intro"], "Intro", plan["thumbnail_text"])]
         for i, item in enumerate(plan["items"]):
-            rank = n - i
-            parts.append((f"item_{rank}", item, f"#{rank} {item['name']}",
-                          f"#{rank} {item['name']}"))
+            label = f"#{n - i} {item['name']}" if numbered else item["name"]
+            parts.append((f"item_{n - i}", item, label, label))
         parts.append(("outro", plan["outro"], "Outro", None))
 
-        for name, part, chapter_label, hook in parts:
-            seg = _build_segment(name, part["script"], part.get("search_terms", []),
-                                 hook, cfg, workdir,
-                                 scene_prompts=part.get("scene_prompts"),
-                                 archive_queries=part.get("archive_queries"))
+        # all the voices first: they say how long the video is before any picture is fetched
+        voices = []
+        for name, part, label, _ in parts:
+            log(f"    recording: {label}")
+            voices.append(_record_segment(name, part["script"], tts.with_rate_shift(cfg, plan), workdir))
+            voices[-1]["about"] = part.get("name") or plan["theme"]
+        if args.voice_only:
+            Path(args.result_file).write_text(
+                json.dumps({"seconds": sum(v["seconds"] for v in voices)}), encoding="utf-8")
+            return 0
+        log("    choosing what each scene shows")
+        scenes.plan(voices, plan["title"], cfg)
+
+        segments, chapters, shown, cursor = [], [], [], 0.0
+        for (name, part, chapter_label, hook), voice in zip(parts, voices):
+            seg = _build_segment(name, voice, part.get("wiki", ""), hook, cfg)
             chapters.append(f"{_fmt_chapter(cursor)} {chapter_label}")
-            words = json.loads((workdir / name / "words.json").read_text(encoding="utf-8"))["words"]
-            scenes += visuals.timeline(workdir / name, words, _probe(seg),
-                                       float(cfg["video"]["transition_seconds"]), name, cursor)
+            shown += visuals.timeline(voice["dir"], voice["scenes"], name, cursor)
             cursor += _probe(seg)
             segments.append(seg)
             log(f"    segment done: {chapter_label} ({_fmt_chapter(cursor)} total)")
@@ -264,7 +292,7 @@ def main() -> int:
             "file": out_file.name,
             "url": url,
         })
-        write_result(args.result_file, out_file, plan, url, thumb, scenes)
+        write_result(args.result_file, out_file, plan, url, thumb, shown)
         log("[LONG] 6/6 Cleaning up...")
         cleanup(None if args.work_dir else workdir, out_file, uploaded=url is not None, config=config)
         log("Done (long-form).")

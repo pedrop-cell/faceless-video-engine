@@ -14,7 +14,7 @@ import requests
 
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 # the TTS models with a free tier; each has its own daily allowance
-MODELS = ["gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]
+MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"]
 
 
 def available() -> bool:

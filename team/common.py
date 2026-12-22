@@ -29,6 +29,10 @@ def load_config() -> dict:
         return json.loads(source.read_text(encoding="utf-8-sig"))
 
 
+def long_minutes(config: dict) -> int:
+    return int(config.get("longform", {}).get("target_minutes") or 10)
+
+
 def update_config(changes: dict) -> None:
     """Merge {"section.key": value} changes into config.json, keeping the rest."""
     config = load_config()

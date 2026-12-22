@@ -44,10 +44,11 @@ def _pick_music(mood: str | None) -> Path | None:
     return random.choice(any_tracks) if any_tracks else None
 
 
-def build_video(raw_clips: list, voice_mp3: Path, ass_file: Path, config: dict,
+def build_video(raw_clips: list, cuts: list, voice_mp3: Path, ass_file: Path, config: dict,
                 workdir: Path, out_file: Path, music_mood: str | None = None,
                 with_music: bool = True, with_logo: bool = True,
                 words: list | None = None, hook: str | None = None) -> Path:
+    """cuts: when each clip is on screen, [{"start", "end"}], from scenes.split."""
     v = config["video"]
     w, h, fps = v["width"], v["height"], v["fps"]
     td = float(v.get("transition_seconds", 0.35))
@@ -62,7 +63,7 @@ def build_video(raw_clips: list, voice_mp3: Path, ass_file: Path, config: dict,
         if remotion_render.available():
             try:
                 return remotion_render.render(
-                    raw_clips, voice_mp3, words, hook, config, workdir, out_file,
+                    raw_clips, cuts, voice_mp3, words, hook, config, workdir, out_file,
                     music=_pick_music(music_mood) if with_music else None,
                     logo=_brand_logo(config) if with_logo else None)
             except Exception as e:
@@ -73,15 +74,15 @@ def build_video(raw_clips: list, voice_mp3: Path, ass_file: Path, config: dict,
     audio_len = _probe_duration(voice_mp3)
     total = audio_len + 0.6  # small tail so the last word isn't clipped
     n = len(raw_clips)
-    # clips overlap during each crossfade, so each must be a little longer
-    per_clip = (total + (n - 1) * td) / n
 
     # 1. Normalize every clip to identical codec/size/fps.
     norm_paths = []
     for i, raw in enumerate(raw_clips):
         norm = workdir / f"norm_{i}.mp4"
+        # clips overlap during each crossfade, so each must be a little longer
+        seconds = cuts[i]["end"] - cuts[i]["start"] + td
         _run([
-            "ffmpeg", "-y", "-i", str(raw), "-t", f"{per_clip:.3f}",
+            "ffmpeg", "-y", "-i", str(raw), "-t", f"{seconds:.3f}",
             "-vf",
             f"scale={w}:{h}:force_original_aspect_ratio=increase,"
             f"crop={w}:{h},fps={fps},setsar=1",
@@ -121,7 +122,7 @@ def build_video(raw_clips: list, voice_mp3: Path, ass_file: Path, config: dict,
     else:
         prev = "[0:v]"
         for i in range(1, n):
-            offset = i * (per_clip - td)
+            offset = cuts[i]["start"]
             label = f"[x{i}]" if i < n - 1 else "[xv]"
             filters.append(
                 f"{prev}[{i}:v]xfade=transition=fade:duration={td:.3f}:offset={offset:.3f}{label}"

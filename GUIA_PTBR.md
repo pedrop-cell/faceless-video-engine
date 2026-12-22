@@ -22,9 +22,9 @@ Ele roda só no seu computador. Um Gestor recebe os pedidos e passa cada etapa p
 
 | Equipe | O que faz |
 |---|---|
-| **Pesquisa** | A cada 6 horas junta o que está em alta (YouTube, Google Trends, Google Notícias, Wikipedia, datas próximas), sugere temas com nota e link, e aposenta os que passaram de 10 dias. Antes de cada vídeo, reúne as fontes dos fatos. |
-| **Criação** | Escreve o roteiro a partir das fontes, reescreve para soar como fala e monta o vídeo. |
-| **Revisão** | Confere fatos, português e naturalidade do roteiro, que volta para correção até 2 vezes. Depois assiste ao vídeo atrás de tela preta, silêncio, cena sem imagem e imagem errada. |
+| **Pesquisa** | A cada 6 horas junta o que está em alta (YouTube, Google Trends, Google Notícias, Wikipedia, datas próximas), sugere temas com nota e link, e aposenta os que passaram de 10 dias. Antes de cada vídeo, decide as partes da história e lê o artigo da Wikipédia de cada uma. |
+| **Criação** | Escreve o roteiro a partir das fontes, grava a voz, ajusta o texto até o vídeo ter a duração de Ajustes, decide o que mostrar em cada frase e monta o vídeo. |
+| **Revisão** | Confere fatos, português e naturalidade do roteiro, que volta para correção até 3 vezes. Depois assiste ao vídeo atrás de tela preta, silêncio, cena sem imagem e imagem errada ou genérica, e manda trocar só as cenas com defeito, também até 3 vezes. |
 | **Código** | A cada 12 horas testa o programa, lê os registros de erro e um arquivo de código. Erros que aconteceram de verdade ela corrige sozinha, depois de testar numa cópia, e você pode desfazer na aba Código. |
 
 Como usar:
@@ -36,6 +36,14 @@ Como usar:
 4. Quando confiar no resultado, ligue o **Piloto automático**. Ele produz no ritmo definido em
    Ajustes, para quando há 4 vídeos esperando você, e continua rodando com a janela fechada.
    Para encerrar tudo, desligue o piloto e feche a janela.
+
+Os melhores modelos grátis do Gemini têm um limite pequeno por dia. O app usa esses modelos para
+escrever e deixa o resto com os mais leves. Se o limite acabar antes do roteiro, o vídeo espera na
+fila e continua sozinho quando o limite volta, de madrugada, se o app estiver aberto.
+
+Para apagar tudo do computador, use **Ajustes > Desinstalar**, ou dois cliques em
+**`DESINSTALAR.bat`** se o app não abrir. Ele mostra o que vai ser apagado e pede confirmação. Os
+vídeos que já estão no YouTube continuam lá.
 
 O app cria sozinho cinco trilhas originais, livres de direitos autorais, quando a pasta
 `assets/music` está vazia. Para usar as suas, coloque os .mp3 em `assets/music/suspense` e

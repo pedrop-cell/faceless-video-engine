@@ -153,7 +153,7 @@ def generate_longform_plan(config: dict, forced_theme: str | None = None) -> dic
     ) + language_block(config)
     if forced_theme:
         prompt += f"\n\nOverride: the countdown theme MUST be about: {forced_theme}"
-    plan = llm.generate_json(prompt, config, model=llm.quality_model(config))
+    plan = llm.generate_json(prompt, config, best=True)
     for key in ("theme", "title", "description", "tags", "thumbnail_text",
                 "intro", "items", "outro"):
         if key not in plan:

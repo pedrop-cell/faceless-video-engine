@@ -22,11 +22,10 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from src import archive_images, assemble, captions, script_gen, tts, visuals  # noqa: E402
+from src import archive_images, assemble, captions, scenes, script_gen, tts, visuals  # noqa: E402
 
 LOG_DIR = ROOT / "logs"
 OUT_DIR = ROOT / "output"
-BROLL_DIR = ROOT / "assets" / "broll"
 
 
 def _pending_upload(video: Path) -> bool:
@@ -80,15 +79,6 @@ def cleanup(current_workdir: Path | None, out_file: Path, uploaded: bool, config
                 husk.rmdir()
             except OSError:
                 pass
-    # cap the b-roll fallback cache (newest clips kept; only exists so a Pexels
-    # outage never produces a blank-screen video)
-    cap_mb = int(config.get("cleanup", {}).get("broll_cache_mb", 150))
-    total = 0
-    if BROLL_DIR.exists():
-        for clip in sorted(BROLL_DIR.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True):
-            total += clip.stat().st_size
-            if total > cap_mb * 1024 * 1024:
-                clip.unlink(missing_ok=True)
 
 
 def log(msg: str) -> None:
@@ -204,6 +194,8 @@ def main() -> int:
                         help="write a JSON summary of the finished build here (used by the app)")
     parser.add_argument("--work-dir", default=None,
                         help="build here and keep the files, so a later run redoes only what is missing")
+    parser.add_argument("--voice-only", action="store_true",
+                        help="only record the narration and write its length to --result-file")
     parser.add_argument("--recover-only", action="store_true")
     args = parser.parse_args()
 
@@ -243,9 +235,13 @@ def main() -> int:
 
         log("2/6 Creating voiceover (edge-tts)...")
         voice_mp3 = workdir / "voice.mp3"
-        words = tts.make_voiceover(plan["script"], config, voice_mp3, narrator=workdir / "narrator.txt")
-        duration = words[-1]["end"]
+        words = tts.make_voiceover(plan["script"], tts.with_rate_shift(config, plan), voice_mp3,
+                                   narrator=workdir / "narrator.txt")
+        duration = assemble._probe_duration(voice_mp3) + 0.6  # the tail build_video leaves
         log(f"    {len(words)} words, {duration:.1f}s")
+        if args.voice_only:
+            Path(args.result_file).write_text(json.dumps({"seconds": duration}), encoding="utf-8")
+            return 0
 
         log("3/6 Building captions...")
         ass_file = workdir / "subs.ass"
@@ -256,23 +252,16 @@ def main() -> int:
         captions.build_ass(words, config, ass_file, hook=hook)
 
         log("4/6 Fetching background clips...")
-        n_clips = config["video"].get("clips_count", 5)
-        td = float(config["video"].get("transition_seconds", 0.35))
-        terms = (plan["search_terms"] * n_clips)[:n_clips]
-        briefs = visuals.scene_prompt_list(plan["search_terms"], plan.get("scene_prompts"))
-        briefs = (briefs * n_clips)[:n_clips] if briefs else None
-        archive = visuals.scene_prompt_list(plan["search_terms"], plan.get("archive_queries"))
-        archive = visuals.cycle(archive, n_clips)
-        # clips overlap during crossfades, so each must be slightly longer (+ margin)
-        per_clip = (duration + 0.6 + (n_clips - 1) * td) / n_clips + 0.3
-        clips = visuals.fetch_clips(terms, per_clip, config, workdir, ai_prompts=briefs,
-                                     archive_queries=archive, script=plan["script"])
+        part = {"dir": workdir, "about": plan["topic"], "words": words, "seconds": duration}
+        scenes.plan([part], plan["title"], config)
+        clips = visuals.fetch_clips(part["shots"], part["scenes"], config, workdir,
+                                    about=plan["topic"], article=plan.get("wiki", ""))
         archive_images.add_credits(plan, [workdir])
         (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
         log("5/6 Assembling video (ffmpeg)...")
         out_file = OUT_DIR / f"short_{stamp}.mp4"
-        assemble.build_video(clips, voice_mp3, ass_file, config, workdir, out_file,
+        assemble.build_video(clips, part["scenes"], voice_mp3, ass_file, config, workdir, out_file,
                              music_mood=plan.get("music_mood"), words=words, hook=hook)
         log(f"    saved: {out_file}")
 
@@ -293,8 +282,7 @@ def main() -> int:
             "file": out_file.name,
             "url": url,
         })
-        scenes = visuals.timeline(workdir, words, assemble._probe_duration(voice_mp3) + 0.6, td)
-        write_result(args.result_file, out_file, plan, url, scenes=scenes)
+        write_result(args.result_file, out_file, plan, url, scenes=visuals.timeline(workdir, part["scenes"]))
         cleanup(None if args.work_dir else workdir, out_file, uploaded=url is not None, config=config)
         log("Done (temp files cleaned).")
         return 0

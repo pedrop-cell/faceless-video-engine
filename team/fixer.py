@@ -173,8 +173,7 @@ def fix(store: Store, issue: dict, config: dict) -> dict:
     crlf = b"\r\n" in original
     code = original.decode("utf-8-sig").replace("\r\n", "\n")
     problem = f"{issue['title']}\n{issue['detail']}\n{issue['suggestion']}"[-5000:]
-    model = llm.quality_model(config)
-    answer = llm.generate_json(FIX_PROMPT.format(problem=problem, name=name, code=code), config, model=model)
+    answer = llm.generate_json(FIX_PROMPT.format(problem=problem, name=name, code=code), config, best=True)
     edits = [e for e in answer.get("edits") or [] if isinstance(e, dict)]
     why = str(answer.get("why") or "").strip()[:500]
     if not edits:
@@ -182,7 +181,7 @@ def fix(store: Store, issue: dict, config: dict) -> dict:
     new = _edit(code, edits)
     diff = "\n".join(difflib.unified_diff(code.splitlines(), new.splitlines(), name, name, lineterm=""))
     check = llm.generate_json(CHECK_PROMPT.format(problem=problem, name=name, diff=diff, code=new),
-                              config, model=model)
+                              config, best=True)
     if check.get("good") is not True:
         raise Refused(f"A segunda conferência não aprovou a correção: {str(check.get('reason') or '')[:200]}")
     data = (new.replace("\n", "\r\n") if crlf else new).encode("utf-8")

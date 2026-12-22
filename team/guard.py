@@ -212,8 +212,7 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
         name, digest = path.relative_to(ROOT).as_posix(), _key(REVIEW_VERSION, code)
         if len(code) < 200 or reviewed.get(name) == digest:
             continue
-        answer = llm.generate_json(BUGS_PROMPT.format(name=name, code=code), config,
-                                   model=llm.quality_model(config))
+        answer = llm.generate_json(BUGS_PROMPT.format(name=name, code=code), config)
         seen, rows = set(), {ln.strip() for ln in code.splitlines()}
         for bug in (answer.get("bugs") or [])[:3]:
             quoted = str(bug.get("line") or "").strip()
@@ -222,7 +221,7 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
             # a first reading invents problems; only what survives a sceptic is shown
             check = llm.generate_json(CONFIRM_PROMPT.format(
                 title=bug.get("title"), scenario=bug.get("scenario"), line=quoted, name=name, code=code),
-                config, model=llm.quality_model(config))
+                config)
             if check.get("real") is not True:
                 continue
             key = _key("review", name, quoted)
