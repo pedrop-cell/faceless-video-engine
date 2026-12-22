@@ -63,6 +63,8 @@ async function post(path, data, message) {
 /* ---------- screens ---------- */
 function notices() {
   let html = "";
+  if (S.outdated) html += `<div class="notice"><p>O programa foi atualizado. Reinicie para usar a versão nova. Um vídeo em produção continua de onde parou.</p>
+    <button class="main" data-restart>Reiniciar</button></div>`;
   if (S.config_error) html += `<div class="notice"><p>${esc(S.config_error)}</p></div>`;
   if (!S.keys.gemini) html += `<div class="notice"><p>As equipes precisam da chave gratuita do Gemini para trabalhar.</p>
     <button class="main" data-go="ajustes">Colocar a chave</button></div>`;
@@ -153,18 +155,18 @@ function issueList(issues) {
 function patchList() {
   const states = { applied: "", undone: "Desfeita", replaced: "Substituída pela versão nova" };
   return `<ul class="list">${S.patches.map((p) => `<li class="item"><span class="small ${p.status === "applied" ? "ok" : "soft"}" style="width:44px">${p.status === "applied" ? "Feita" : "Fora"}</span>
-      <div><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p><p class="small soft">${esc(p.file)}, ${when(p.at)}. ${states[p.status] || (/^(app|team)/.test(p.file) ? "Vale quando você fechar e abrir o app." : "Vale a partir do próximo vídeo.")}</p>
+      <div><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p><p class="small soft">${esc(p.file)}, ${when(p.at)}. ${states[p.status] || (/^(app|team)/.test(p.file) ? "Vale depois de reiniciar o app." : "Vale a partir do próximo vídeo.")}</p>
       <details data-key="p${p.id}"><summary class="small">Ver o que mudou</summary><pre>${esc(p.diff)}</pre></details></div>
       <div class="row">${p.status === "applied" ? `<button data-undo="${p.id}">Desfazer</button>` : ""}</div></li>`).join("")}</ul>`;
 }
 
 function codigo() {
   const confirmed = S.issues.filter((i) => !isSuspicion(i)), suspicions = S.issues.filter(isSuspicion);
-  return `<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Erros que aconteceram de verdade ela mesma corrige, depois de testar numa cópia. O resto espera por você.</p></div>
+  return `${notices()}<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Erros que aconteceram de verdade ela mesma corrige, depois de testar numa cópia. O resto espera por você.</p></div>
     <button data-ask="codigo" ${S.busy.codigo ? "disabled" : ""}>${S.busy.codigo ? "Verificando…" : "Verificar agora"}</button></div>
     ${confirmed.length ? issueList(confirmed)
       : `<p>${S.last.codigo ? `Tudo certo na última verificação, ${when(S.last.codigo)}.` : "A primeira verificação ainda não terminou."}</p>`}
-    ${S.patches.length ? `<h2>Correções feitas no programa</h2>${patchList()}` : ""}
+    ${(S.patches || []).length ? `<h2>Correções feitas no programa</h2>${patchList()}` : ""}
     ${suspicions.length ? `<details data-key="suspicions"><summary>Suspeitas da leitura por IA (${suspicions.length})</summary>
       <p class="soft small" style="margin:6px 0 12px">A IA leu o código e imaginou estes casos. Nenhum aconteceu no seu computador, e boa parte costuma ser alarme falso. Não precisa fazer nada.</p>${issueList(suspicions)}</details>` : ""}`;
 }
@@ -247,7 +249,7 @@ function problemList(title, review) {
 }
 
 function fixList(fixes) {
-  return fixes.length ? `<h2>Corrigido pela equipe: ${fixes.length}</h2><details data-key="fixes"><summary>Ver o que mudou</summary><ul class="problems">${fixes.map((f) =>
+  return fixes?.length ? `<h2>Corrigido pela equipe: ${fixes.length}</h2><details data-key="fixes"><summary>Ver o que mudou</summary><ul class="problems">${fixes.map((f) =>
     `<li><b class="ok">${f.where === "roteiro" ? "Roteiro" : "Vídeo"}.</b> ${esc(f.problem)}</li>`).join("")}</ul></details>` : "";
 }
 
@@ -284,7 +286,9 @@ async function openVideo(id) {
 
 async function refresh() {
   try {
+    const before = S?.version;
     S = await (await fetch("/api/state")).json();
+    if (before && before !== S.version) return location.reload();  // the app restarted behind this window
   } catch {
     if (S) toast("O app foi fechado. Abra de novo pelo ABRIR_APP.");
     return;
@@ -310,6 +314,7 @@ document.addEventListener("click", async (e) => {
   else if (d.video) openVideo(+d.video);
   else if (d.ask) post(`ask/${d.ask}`, {}, "Pedido entregue à equipe");
   else if (d.topic) post(`topics/${d.topic}/${d.kind}`, {}, d.kind === "discard" ? "Tema descartado" : "Entrou na fila de produção");
+  else if ("restart" in d) post("restart", {}, "Reiniciando. A tela volta em alguns segundos");
   else if (d.fix) post(`issues/${d.fix}/fix`, {}, "A equipe vai tentar assim que terminar o vídeo atual");
   else if (d.undo) post(`patches/${d.undo}/undo`, {}, "Correção desfeita");
   else if (d.ignore) post(`issues/${d.ignore}/ignore`, {}, "Não vou mais avisar sobre isso");
