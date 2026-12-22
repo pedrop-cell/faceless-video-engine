@@ -147,15 +147,24 @@ function issueList(issues) {
   return `<ul class="list">${issues.map((i) => `<li class="item"><span class="small ${isSuspicion(i) ? "soft" : SEVERITY[i.severity][1]}" style="width:44px">${isSuspicion(i) ? "Dúvida" : SEVERITY[i.severity][0]}</span>
       <div><h3>${esc(i.title)}</h3>${i.suggestion ? `<p class="script">${esc(i.suggestion)}</p>` : ""}
       <details data-key="i${i.id}"><summary class="small">Detalhes técnicos</summary><p class="small soft">${esc(i.source)}${i.file ? `, ${esc(i.file)}` : ""}, visto ${when(i.last_seen)}</p><pre>${esc(i.detail)}</pre></details></div>
-      <div class="row">${i.key === "computador:remotion" ? `<button class="main" data-ask="remotion" ${S.busy.codigo ? "disabled" : ""}>Instalar agora</button>` : ""}<button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`;
+      <div class="row">${i.key === "versão:update" ? `<button class="main" data-ask="atualizar" ${S.busy.preparo ? "disabled" : ""}>Atualizar agora</button>` : ""}${i.file ? `<button data-fix="${i.id}">Tentar corrigir</button>` : ""}${i.key === "computador:remotion" ? `<button class="main" data-ask="remotion" ${S.busy.codigo ? "disabled" : ""}>Instalar agora</button>` : ""}<button data-copy="${i.id}">Copiar para o Claude</button><button class="quiet" data-ignore="${i.id}">Ignorar</button></div></li>`).join("")}</ul>`;
+}
+
+function patchList() {
+  const states = { applied: "", undone: "Desfeita", replaced: "Substituída pela versão nova" };
+  return `<ul class="list">${S.patches.map((p) => `<li class="item"><span class="small ${p.status === "applied" ? "ok" : "soft"}" style="width:44px">${p.status === "applied" ? "Feita" : "Fora"}</span>
+      <div><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p><p class="small soft">${esc(p.file)}, ${when(p.at)}. ${states[p.status] || (/^(app|team)/.test(p.file) ? "Vale quando você fechar e abrir o app." : "Vale a partir do próximo vídeo.")}</p>
+      <details data-key="p${p.id}"><summary class="small">Ver o que mudou</summary><pre>${esc(p.diff)}</pre></details></div>
+      <div class="row">${p.status === "applied" ? `<button data-undo="${p.id}">Desfazer</button>` : ""}</div></li>`).join("")}</ul>`;
 }
 
 function codigo() {
   const confirmed = S.issues.filter((i) => !isSuspicion(i)), suspicions = S.issues.filter(isSuspicion);
-  return `<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Ela sugere a correção, mas não muda o programa sozinha.</p></div>
+  return `<div class="head"><div><h1>Código</h1><p class="soft">Bugs e pendências que a equipe achou. Erros que aconteceram de verdade ela mesma corrige, depois de testar numa cópia. O resto espera por você.</p></div>
     <button data-ask="codigo" ${S.busy.codigo ? "disabled" : ""}>${S.busy.codigo ? "Verificando…" : "Verificar agora"}</button></div>
     ${confirmed.length ? issueList(confirmed)
       : `<p>${S.last.codigo ? `Tudo certo na última verificação, ${when(S.last.codigo)}.` : "A primeira verificação ainda não terminou."}</p>`}
+    ${S.patches.length ? `<h2>Correções feitas no programa</h2>${patchList()}` : ""}
     ${suspicions.length ? `<details data-key="suspicions"><summary>Suspeitas da leitura por IA (${suspicions.length})</summary>
       <p class="soft small" style="margin:6px 0 12px">A IA leu o código e imaginou estes casos. Nenhum aconteceu no seu computador, e boa parte costuma ser alarme falso. Não precisa fazer nada.</p>${issueList(suspicions)}</details>` : ""}`;
 }
@@ -237,6 +246,11 @@ function problemList(title, review) {
       ${p.quote ? `<q>${esc(p.quote)}</q>` : ""}${p.fix ? `<br><span class="soft">Sugestão: ${esc(p.fix)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="soft">Nenhum erro encontrado.</p>`}`;
 }
 
+function fixList(fixes) {
+  return fixes.length ? `<h2>Corrigido pela equipe: ${fixes.length}</h2><details data-key="fixes"><summary>Ver o que mudou</summary><ul class="problems">${fixes.map((f) =>
+    `<li><b class="ok">${f.where === "roteiro" ? "Roteiro" : "Vídeo"}.</b> ${esc(f.problem)}</li>`).join("")}</ul></details>` : "";
+}
+
 async function openVideo(id) {
   const res = await fetch(`/api/videos/${id}`);
   if (!res.ok) return toast("Esse vídeo não existe mais.");
@@ -260,7 +274,7 @@ async function openVideo(id) {
       ${v.status === "working" ? steps(v) : ""}<div class="row" style="margin-top:14px">${buttons}${v.has_file ? b("folder", "Abrir pasta") : ""}
       ${v.url ? `<a class="button" href="${link(v.url)}" target="_blank" rel="noopener">Ver no YouTube</a>` : ""}</div></div>
     <div>${canRevise ? `<form id="revise"><label class="field">Pedir mudanças<textarea name="wish" required placeholder="Ex.: o começo está lento, conte a história do ponto de vista do soldado"></textarea></label><div><button>Refazer com esse pedido</button></div></form>` : ""}
-      ${problemList("Vídeo", v.video_review)}${problemList("Roteiro", v.script_review)}
+      ${fixList(v.fixes)}${problemList("Vídeo", v.video_review)}${problemList("Roteiro", v.script_review)}
       ${v.script ? `<details><summary>Roteiro completo</summary><p class="script">${esc(v.script)}</p></details>
       <details><summary>Descrição e tags</summary><p class="script">${esc(v.description)}</p><p class="soft small">${v.tags.map(esc).join(", ")}</p></details>` : ""}
       ${v.links.length ? `<details><summary>Fontes dos fatos</summary><div class="links">${v.links.map((l) => `<a href="${link(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>`).join("")}</div></details>` : ""}
@@ -296,6 +310,8 @@ document.addEventListener("click", async (e) => {
   else if (d.video) openVideo(+d.video);
   else if (d.ask) post(`ask/${d.ask}`, {}, "Pedido entregue à equipe");
   else if (d.topic) post(`topics/${d.topic}/${d.kind}`, {}, d.kind === "discard" ? "Tema descartado" : "Entrou na fila de produção");
+  else if (d.fix) post(`issues/${d.fix}/fix`, {}, "A equipe vai tentar assim que terminar o vídeo atual");
+  else if (d.undo) post(`patches/${d.undo}/undo`, {}, "Correção desfeita");
   else if (d.ignore) post(`issues/${d.ignore}/ignore`, {}, "Não vou mais avisar sobre isso");
   else if (d.copy) {
     const i = S.issues.find((x) => x.id === +d.copy);

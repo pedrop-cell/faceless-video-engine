@@ -10,6 +10,7 @@ Word timings are collected per sentence and shifted onto the final timeline
 so captions stay perfectly synced.
 """
 import asyncio
+import json
 import re
 import subprocess
 import time
@@ -126,7 +127,20 @@ def make_voiceover(text: str, config: dict, out_mp3: Path, narrator: Path) -> li
     """Generate out_mp3 and return [{word, start, end}, ...] timings in seconds.
 
     narrator: a file that remembers which voice this video started with, so a drop in the
-    middle of a long video never changes the narrator halfway."""
+    middle of a long video never changes the narrator halfway.
+
+    A voice already recorded for this same text is kept: only the pictures may need work."""
+    saved, request = out_mp3.with_name("words.json"), [text, config.get("tts", {})]
+    if saved.exists() and out_mp3.exists():
+        earlier = json.loads(saved.read_text(encoding="utf-8"))
+        if earlier["request"] == request:
+            return earlier["words"]
+    words = _record(text, config, out_mp3, narrator)
+    saved.write_text(json.dumps({"request": request, "words": words}), encoding="utf-8")
+    return words
+
+
+def _record(text: str, config: dict, out_mp3: Path, narrator: Path) -> list:
     chosen = narrator.read_text(encoding="utf-8") if narrator.exists() else ""
     if chosen != "reserve":
         can_switch = not chosen and reserve_voice.available()

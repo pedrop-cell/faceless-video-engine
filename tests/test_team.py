@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest import mock
 
 import app as app_module
-from src import llm, script_gen
-from team import common, creation, guard, manager, research, review
+from src import llm, script_gen, visuals
+from team import common, creation, fixer, guard, manager, research, review
 from team.store import Store
 
 CONFIG = json.loads(common.CONFIG_EXAMPLE.read_text(encoding="utf-8-sig"))
@@ -54,7 +54,7 @@ class ProductionTest(unittest.TestCase):
 
     def produce(self, video, on_line, cancelled):
         self.builds += 1
-        return {"file": "x.mp4", "plan": video["data"]["plan"], "visuals": {}}
+        return {"file": "x.mp4", "plan": video["data"]["plan"], "scenes": []}
 
     def run_one(self, **data):
         video_id = self.boss.order("short", "tema", **data)
@@ -77,8 +77,48 @@ class ProductionTest(unittest.TestCase):
         with mock.patch.object(review, "review_script", lambda v, c: BAD), \
                 mock.patch.object(review, "review_video", lambda v, c: BAD):
             video = self.run_one()
-        self.assertEqual((video["status"], self.builds), ("waiting", manager.MAX_BUILDS))
+        # nothing the team can repair in it, so building the same thing again would be a waste
+        self.assertEqual((video["status"], self.builds), ("waiting", 1))
         self.assertFalse(video["data"]["video_review"]["passed"])
+
+    def defect(self, severity="medio", scene=0):
+        return review.report([review.problem(severity, "imagem", f"Cena {scene} errada", action="cena",
+                                             scenes=[scene], search="cat")])
+
+    def test_defects_are_repaired_without_asking(self):
+        verdicts = iter([self.defect("leve"), GOOD])
+        with mock.patch.object(review, "review_video", lambda v, c: next(verdicts)), \
+                mock.patch.object(creation, "repair", return_value=True) as repair:
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds, repair.call_count), ("waiting", 2, 1))
+        self.assertEqual([f["problem"] for f in video["data"]["fixes"]], ["Cena 0 errada"])
+
+    def test_repairs_stop_and_only_what_was_solved_is_claimed(self):
+        verdicts = iter([self.defect(scene=1), self.defect(scene=2), self.defect(scene=2)])
+        with mock.patch.object(review, "review_video", lambda v, c: next(verdicts)), \
+                mock.patch.object(creation, "repair", return_value=True):
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds), ("waiting", 1 + manager.MAX_REPAIRS))
+        self.assertEqual([f["problem"] for f in video["data"]["fixes"]], ["Cena 1 errada"])
+
+    def test_failed_repair_keeps_the_finished_video(self):
+        def produce(video, *args):
+            if video["data"].get("repairing"):
+                raise creation.BuildFailed("sem internet")
+            return self.produce(video, *args)
+        with mock.patch.object(review, "review_video", lambda v, c: self.defect()), \
+                mock.patch.object(creation, "repair", return_value=True), \
+                mock.patch.object(creation, "produce", produce):
+            video = self.run_one()
+        self.assertEqual((video["status"], video["data"]["file"], video["data"]["fixes"]), ("waiting", "x.mp4", []))
+
+    def test_a_correction_that_makes_the_script_worse_is_dropped(self):
+        worse = review.report([review.problem("grave", "fato", "a"), review.problem("medio", "ritmo", "b")])
+        verdicts = iter([BAD, worse])
+        with mock.patch.object(review, "review_script", lambda v, c: next(verdicts)):
+            video = self.run_one()
+        self.assertNotIn("fixed", video["data"]["plan"])
+        self.assertEqual((video["data"]["fixes"], len(video["data"]["script_review"]["problems"])), ([], 1))
 
     def test_failure_then_retry_keeps_finished_steps(self):
         with mock.patch.object(creation, "produce", side_effect=RuntimeError("sem internet")):
@@ -193,10 +233,115 @@ class ScriptTest(unittest.TestCase):
         self.assertFalse(BAD["passed"])
         self.assertTrue(review.report([review.problem("leve", "x", "y")])["passed"])
 
-    def test_visual_count_from_engine_log(self):
-        count = creation.count_visuals(["  Archive image: 'a'", "  Archive image failed for 'b': x",
-                                        "  Reusing an earlier image for 'b'"])
-        self.assertEqual((count["arquivo"], count["repetida"], count["vazia"]), (1, 1, 0))
+    def test_correction_may_change_the_title(self):
+        answer = {"blocks": [short_plan()["script"]], "title": "Um título bem melhor"}
+        with mock.patch.object(llm, "generate_json", lambda *a, **k: answer):
+            plan = {**short_plan(), "title": "Ruim #Shorts"}
+            self.assertEqual(creation.naturalize(plan, CONFIG)["title"], "Ruim #Shorts")
+            fixed = creation.naturalize(plan, CONFIG, [review.problem("medio", "titulo", "fraco")])
+        self.assertEqual(fixed["title"], "Um título bem melhor #Shorts")
+
+
+class RepairTest(unittest.TestCase):
+    """What creation.repair undoes in the kept working files."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        patcher = mock.patch.object(creation, "LIBRARY", self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.part = self.dir / "1" / "work" / "item_2"
+        self.part.mkdir(parents=True)
+        for name in ("item_2.mp4", "words.json"):
+            (self.part / name).touch()
+        visuals.save_scenes([{"kind": "arquivo", "query": "a", "term": "dog", "shot": {"key": k}} for k in "xy"], self.part)
+        self.video = {"id": 1, "data": {"file": str(self.dir / "1" / "video.mp4"), "scenes": [
+            {"part": "intro", "index": 0}, {"part": "item_2", "index": 0}, {"part": "item_2", "index": 1}]}}
+
+    def test_one_scene(self):
+        self.assertTrue(creation.repair(self.video, [{"action": "cena", "scenes": [2], "search": "red fox"}]))
+        self.assertEqual([bool(s) for s in visuals.load_scenes(self.part)], [True, False])
+        self.assertEqual(visuals.load_fixes(self.part), {"rejected": ["y"], "queries": {"1": "red fox"}})
+        self.assertFalse((self.part / "item_2.mp4").exists())
+        self.assertTrue((self.part / "words.json").exists())
+
+    def test_sound_alone_needs_no_rebuild(self):
+        with mock.patch.object(creation, "_normalize_sound") as louder:
+            self.assertFalse(creation.repair(self.video, [{"action": "volume"}]))
+        louder.assert_called_once()
+        self.assertTrue((self.part / "item_2.mp4").exists())
+
+
+class FixerTest(unittest.TestCase):
+    """The code team changing the program, in a small stand-in project."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        for name in ("src", "team", "tests"):
+            (self.root / name).mkdir()
+            (self.root / name / "__init__.py").touch()
+        (self.root / "src" / "m.py").write_bytes(b"def half(n):\r\n    return n / 0\r\n\r\n\r\nOK = 1\r\n")
+        for name in ("run_daily", "run_weekly", "app"):
+            (self.root / f"{name}.py").write_text("import src.m\n")
+        (self.root / "tests" / "test_m.py").write_text(
+            "import unittest\nfrom src import m\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n"
+            "        self.assertEqual(m.OK, 1)\n")
+        for name, value in (("ROOT", self.root), ("BACKUPS", self.root / "data" / "b")):
+            patcher = mock.patch.object(fixer, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.store = Store(":memory:")
+        self.store.report_issue("registro:k", "registro", "medio", "ZeroDivisionError", "x", "", "src/m.py")
+        self.before = self.read()
+
+    def read(self):
+        return (self.root / "src" / "m.py").read_bytes()
+
+    def run_fix(self, old, new, good=True):
+        answers = iter([{"why": "Dividia por zero.", "edits": [{"old": old, "new": new}]}, {"good": good}])
+        with mock.patch.object(llm, "generate_json", lambda *a, **k: next(answers)):
+            return fixer.fix_all(self.store, CONFIG)
+
+    def test_fixes_keeps_line_endings_and_undoes(self):
+        self.assertEqual(self.run_fix("    return n / 0", "    return n / 2"), 1)
+        self.assertEqual(self.read(), self.before.replace(b"/ 0", b"/ 2"))
+        self.assertEqual(self.store.issues(), [])
+        fixer.undo(self.store, fixer.patches(self.store)[0]["id"])
+        self.assertEqual(self.read(), self.before)
+        self.store.report_issue("registro:k", "registro", "medio", "ZeroDivisionError", "x", "", "src/m.py")
+        self.assertEqual(fixer.fix_all(self.store, CONFIG), 0)  # undone by the person: not again
+
+    def test_refuses_what_is_not_safe(self):
+        for old, new, good in (("OK = 1", "OK = 2", True),  # breaks a test
+                               ("    return n / 0", "    return missing", True),  # undefined name
+                               ("    return n / 0", "    return n / 2", False),  # second opinion says no
+                               ("    return n / 0", "    import subprocess", True),
+                               ("    return n / 0", "\n".join("    n = 1" for _ in range(60)), True),
+                               ("not there", "x", True)):
+            self.store.set("fix_tried", {})
+            self.assertEqual(self.run_fix(old, new, good), 0, new)
+            self.assertEqual((self.read(), fixer.patches(self.store)), (self.before, []))
+
+    def test_never_leaves_the_program_folder(self):
+        for name in ("../x.py", "tests/test_m.py", "team/fixer.py", "src/none.py", "/etc/passwd"):
+            self.assertFalse(fixer._allowed(name), name)
+
+    def test_update_puts_back_only_what_the_new_version_did_not_touch(self):
+        self.run_fix("    return n / 0", "    return n / 2")
+        done = mock.Mock(returncode=0)
+        (self.root / ".git").mkdir()
+        with mock.patch.object(fixer, "run", return_value=done), mock.patch.object(fixer.shutil, "which", return_value="git"):
+            fixer.update(self.store)
+            self.assertIn(b"/ 2", self.read())
+
+            def pull(args, **kwargs):
+                if "pull" in args:
+                    self.assertEqual(self.read(), self.before)  # git must find its own file
+                    (self.root / "src" / "m.py").write_bytes(b"OK = 1\n")
+                return done
+            with mock.patch.object(fixer, "run", pull):
+                fixer.update(self.store)
+        self.assertEqual((self.read(), fixer.patches(self.store)[0]["status"]), (b"OK = 1\n", "replaced"))
 
 
 class GuardTest(unittest.TestCase):

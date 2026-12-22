@@ -1,7 +1,6 @@
 """Equipe de Código: keeps looking for bugs in the code, the logs and the setup.
 
-It reports and suggests; it never edits code on its own. An unattended rewrite by a
-model could break a channel that was working, with nobody there to notice.
+It finds and explains. Changing the code is fixer.py's job, behind tests and with a way back.
 """
 import hashlib
 import json
@@ -163,19 +162,20 @@ def check_update() -> list:
     if behind.isdigit() and int(behind):
         return [("update", "leve", "Há uma versão nova do programa",
                  f"{behind} atualizações no GitHub ainda não estão neste computador.",
-                 "Feche o app, abra o PowerShell na pasta do projeto e rode: git pull")]
+                 "Clique em Atualizar agora e depois feche e abra o app.")]
     return []
 
 
 def log_errors(now: datetime | None = None) -> list:
-    """Distinct recent failures in logs/: (key, last line, traceback, file, line number)."""
+    """Distinct recent failures in logs/: (key, last line, traceback, file, line number, time)."""
     now, found = now or datetime.now(), {}
     for path in sorted(LOG_DIR.glob("*.log")) if LOG_DIR.exists() else []:
         text = path.read_text(encoding="utf-8", errors="replace")
         for entry in re.split(r"(?m)^(?=\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\])", text):
             if "Traceback (most recent call last)" not in entry:
                 continue
-            if now - datetime.strptime(entry[1:20], "%Y-%m-%d %H:%M:%S") > LOG_WINDOW:
+            at = datetime.strptime(entry[1:20], "%Y-%m-%d %H:%M:%S")
+            if now - at > LOG_WINDOW:
                 continue
             frames = [(f, n) for f, n in re.findall(r'File "(.+?)", line (\d+)', entry)
                       if str(ROOT) in f and "site-packages" not in f]
@@ -187,12 +187,12 @@ def log_errors(now: datetime | None = None) -> list:
             name = os.path.relpath(file, ROOT).replace("\\", "/") if file else ""
             # digits change on every run (ids, timestamps): they are not part of the bug
             key = _key("log", name, line, re.sub(r"\d+", "#", last)[:160])
-            found[key] = (key, last[:200], entry.strip()[-2500:], name, int(line))
+            found[key] = (key, last[:200], entry.strip()[-2500:], name, int(line), at.timestamp())
     return list(found.values())
 
 
 def explain(error: tuple, config: dict) -> tuple[str, str]:
-    _, _, detail, name, line = error
+    _, _, detail, name, line, _ = error
     code = "(não disponível)"
     if name and (ROOT / name).exists():
         rows = (ROOT / name).read_text(encoding="utf-8-sig").splitlines()
@@ -256,8 +256,11 @@ def run_checks(store: Store, config: dict | None) -> int:
 
     use_ai = bool(config and os.getenv("GEMINI_API_KEY", "").strip())
     rows = []
+    fixed = {p["issue"]: p["at"] for p in reversed(store.get("patches", [])) if p["status"] != "undone"}
     for error in log_errors():
-        key, last, detail, name, _ = error
+        key, last, detail, name, _, at = error
+        if fixed.get(f"registro:{key}", 0) > at:
+            continue  # the log remembers it, but the code has been fixed since
         known = store.issue_by_key(f"registro:{key}")
         suggestion = known["suggestion"] if known else ""
         if not suggestion and use_ai:

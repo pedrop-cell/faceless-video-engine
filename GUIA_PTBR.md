@@ -25,7 +25,7 @@ Ele roda só no seu computador. Um Gestor recebe os pedidos e passa cada etapa p
 | **Pesquisa** | A cada 6 horas junta o que está em alta (YouTube, Google Trends, Google Notícias, Wikipedia, datas próximas), sugere temas com nota e link, e aposenta os que passaram de 10 dias. Antes de cada vídeo, reúne as fontes dos fatos. |
 | **Criação** | Escreve o roteiro a partir das fontes, reescreve para soar como fala e monta o vídeo. |
 | **Revisão** | Confere fatos, português e naturalidade do roteiro, que volta para correção até 2 vezes. Depois assiste ao vídeo atrás de tela preta, silêncio, cena sem imagem e imagem errada. |
-| **Código** | A cada 12 horas testa o programa, lê os registros de erro e um arquivo de código. Explica o problema e sugere a correção, sem mudar nada sozinha. |
+| **Código** | A cada 12 horas testa o programa, lê os registros de erro e um arquivo de código. Erros que aconteceram de verdade ela corrige sozinha, depois de testar numa cópia, e você pode desfazer na aba Código. |
 
 Como usar:
 

@@ -37,6 +37,10 @@ class ChooseTest(unittest.TestCase):
         self.model = patcher.start()
         self.addCleanup(patcher.stop)
 
+    def on_screen(self, folder, *keys):
+        visuals.save_scenes([{"kind": "arquivo", "query": "", "term": "", "shot": {
+            **option(k, licence), "image": "p"}} for k, licence in keys], folder)
+
     def choose(self, *queries, stock="thing"):
         return banks.choose([{"query": q, "stock": stock, "brief": ""} for q in queries], "s", {}, self.dir)
 
@@ -63,7 +67,7 @@ class ChooseTest(unittest.TestCase):
     def test_credits_only_when_the_licence_asks(self):
         for name, licence in (("um", "CC BY-SA 4.0"), ("dois", "Public domain")):
             (self.dir / name).mkdir()
-            banks.save_shots([{**option(name, licence), "image": Path("p")}], self.dir / name)
+            self.on_screen(self.dir / name, (name, licence))
         plan = {"description": "Oi"}
         for _ in range(2):  # a resumed build must not repeat them
             banks.add_credits(plan, [self.dir / "um", self.dir / "dois", self.dir / "nada"])
@@ -76,18 +80,30 @@ class ChooseTest(unittest.TestCase):
         with mock.patch.object(banks, "BANKS", [bad, good]):
             self.assertEqual(len(ORIGINAL_SEARCH("q")), 1)
 
-    def test_clip_log_and_count(self):
-        from team import creation
-        self.found = {"a": [option("1")]}
-        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}]}]}]
-        lines = []
-        with mock.patch("src.ai_images.ken_burns"), mock.patch("builtins.print", lines.append), \
+    def fetch(self):
+        def clip(still, seconds, w, h, fps, out, focus):
+            out.touch()
+        with mock.patch("src.ai_images.ken_burns", clip), mock.patch("builtins.print"), \
                 mock.patch.dict("os.environ", {"PEXELS_API_KEY": ""}), \
                 mock.patch.object(visuals, "_cache_clip", return_value=False):
             cfg = {"video": {**CONFIG["video"], "ai_image_ratio": 0}}
             visuals.fetch_clips(["x", "y"], 2, cfg, self.dir, archive_queries=["a", "a"])
-        counts = creation.count_visuals(lines)
-        self.assertEqual((counts["arquivo"], counts["repetida"]), (1, 1))
+        return [(s["kind"], s["shot"]["key"]) for s in visuals.load_scenes(self.dir)]
+
+    def test_a_repair_changes_only_the_scene_sent_back(self):
+        self.found = {"a": [option("1"), option("2")], "fox": [option("2"), option("3")]}
+        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}, {"image": "1B"}]}]}]
+        self.assertEqual(self.fetch(), [("arquivo", "Banco:1"), ("arquivo", "Banco:2")])
+        visuals.redo_scene(self.dir, 1, "fox")
+        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}]}]}]
+        self.assertEqual(self.fetch(), [("arquivo", "Banco:1"), ("arquivo", "Banco:3")])
+        self.assertEqual(self.fetch()[1][1], "Banco:3")  # nothing missing: no search, no model
+
+    def test_timeline(self):
+        self.on_screen(self.dir, ("1", "CC0"), ("2", "CC0"))
+        a, b = visuals.timeline(self.dir, words("um dois três quatro"), 1.7, 0.1, "intro", 10)
+        self.assertEqual((a["start"], a["end"], b["end"], a["text"], b["text"]),
+                         (10, 10.8, 11.6, "um dois", "três quatro"))
 
 
 ORIGINAL_SEARCH = banks.search

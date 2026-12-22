@@ -28,7 +28,7 @@ os.chdir(ROOT)
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 
 from src import upload  # noqa: E402
-from team import common, creation, repair  # noqa: E402
+from team import common, creation, fixer, repair  # noqa: E402
 from team.manager import TEAMS, Manager, has_key  # noqa: E402
 from team.store import DEFAULT_SETTINGS, Store  # noqa: E402
 
@@ -123,7 +123,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
         return jsonify(
             teams=TEAMS, busy=manager.busy, settings=store.settings(), config=config,
             config_error=config_error, events=store.events(), topics=store.topics(),
-            videos=[video_summary(v) for v in store.videos()], issues=store.issues(),
+            videos=[video_summary(v) for v in store.videos()], issues=store.issues(), patches=fixer.patches(store)[:10],
             sources=store.get("source_status", {}),
             last={name: store.get(f"last_{name}", 0) for name in ("pesquisa", "codigo")},
             keys={"gemini": has_key(), "pixabay": bool(os.getenv("PIXABAY_API_KEY", "").strip()),
@@ -134,7 +134,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
     # --- teams
     @app.post("/api/ask/<team>")
     def ask(team):
-        if team not in ("pesquisa", "codigo", "remotion"):
+        if team not in ("pesquisa", "codigo", "remotion", "atualizar"):
             abort(404)
         manager.ask(team)
         return done(True)
@@ -208,7 +208,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
                        description=plan.get("description", ""), tags=plan.get("tags", []),
                        links=(data.get("dossier") or {}).get("links", []), angle=data.get("angle", ""),
                        script_review=data.get("script_review"), video_review=data.get("video_review"),
-                       visuals=data.get("visuals"))
+                       fixes=data.get("fixes", []))
 
     @app.post("/api/videos/<int:video_id>/<action>")
     def video_action(video_id, action):
@@ -243,6 +243,21 @@ def create_app(store: Store, manager: Manager) -> Flask:
     @app.post("/api/issues/<int:issue_id>/ignore")
     def ignore_issue(issue_id):
         store.set_issue_status(issue_id, "ignored")
+        return done(True)
+
+    @app.post("/api/issues/<int:issue_id>/fix")
+    def fix_issue(issue_id):
+        if not has_key():
+            raise ValueError("Cole a chave do Gemini em Ajustes para a equipe poder corrigir.")
+        manager.fix_issue(issue_id)
+        return done(True)
+
+    @app.post("/api/patches/<patch_id>/undo")
+    def undo_patch(patch_id):
+        if store.videos(("working",)):
+            raise ValueError("Há um vídeo sendo feito. Desfaça quando ele terminar.")
+        fixer.undo(store, patch_id)
+        store.event("codigo", "Você desfez uma correção do programa")
         return done(True)
 
     # --- YouTube
