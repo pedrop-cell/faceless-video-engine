@@ -242,6 +242,26 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(fixed["title"], "Um título bem melhor #Shorts")
 
 
+class RestartTest(unittest.TestCase):
+    def test_finds_the_old_app_in_any_windows_language(self):
+        out = ("  TCP    0.0.0.0:135            0.0.0.0:0              OUVINDO         900\n"
+               "  TCP    127.0.0.1:50001        127.0.0.1:8765         ESTABELECIDO    777\n"
+               "  TCP    127.0.0.1:8765         127.0.0.1:50001        ESTABELECIDO    4321\n"
+               "  TCP    127.0.0.1:8765         0.0.0.0:0              OUVINDO         4321\n")
+        self.assertEqual(app_module.find_listener(out, 8765), 4321)
+        self.assertIsNone(app_module.find_listener(out, 876))
+
+    def test_an_upload_is_never_interrupted(self):
+        busy = mock.Mock()
+        busy.json.return_value = {"videos": [{"status": "uploading"}]}
+        with mock.patch.object(app_module, "requests") as web, mock.patch.object(app_module.time, "sleep"), \
+                mock.patch("builtins.print"):
+            web.RequestException = OSError
+            web.get.return_value = busy
+            self.assertFalse(app_module.replace_running("http://x", 1))
+            web.post.assert_not_called()
+
+
 class RepairTest(unittest.TestCase):
     """What creation.repair undoes in the kept working files."""
 

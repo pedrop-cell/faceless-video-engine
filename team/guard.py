@@ -162,7 +162,7 @@ def check_update() -> list:
     if behind.isdigit() and int(behind):
         return [("update", "leve", "Há uma versão nova do programa",
                  f"{behind} atualizações no GitHub ainda não estão neste computador.",
-                 "Clique em Atualizar agora e depois feche e abra o app.")]
+                 "Clique em Atualizar agora. No fim, o app pede para reiniciar.")]
     return []
 
 

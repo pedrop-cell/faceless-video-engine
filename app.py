@@ -7,9 +7,11 @@ Everything runs on this computer. The server listens on 127.0.0.1 only and the w
 Edge or Chrome in app mode, so nothing extra has to be installed.
 """
 import argparse
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +36,7 @@ from team.store import DEFAULT_SETTINGS, Store  # noqa: E402
 
 PORT = 8765
 APP_ID = "canal-dark"
+LONG_WAIT = 20 * 60  # seconds the launcher waits for a YouTube upload before replacing the app
 IDLE_LIMIT = 30  # 10-second ticks without a window before the app closes itself
 
 # setting shown in the app -> (key in config.json, type, min, max)
@@ -75,10 +78,22 @@ def video_summary(v: dict) -> dict:
             "has_thumb": (folder / "thumb.jpg").exists()}
 
 
+def code_version() -> str:
+    """Changes whenever the program on disk does (an update, a fix or an undone fix)."""
+    digest = hashlib.sha256()
+    for folder in (ROOT, ROOT / "src", ROOT / "team", ROOT / "web"):
+        for path in sorted(folder.iterdir()):
+            if path.suffix in (".py", ".js", ".css", ".html"):
+                digest.update(path.name.encode() + path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
 def create_app(store: Store, manager: Manager) -> Flask:
     app = Flask(__name__, static_folder=None)
+    version = code_version()  # what is running, whatever happens to the files later
     app.config["MAX_CONTENT_LENGTH"] = 1 << 20
     app.last_seen = 0
+    app.quit = threading.Event()
     connecting = threading.Lock()
 
     @app.before_request
@@ -111,7 +126,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
 
     @app.get("/api/ping")
     def ping():
-        return jsonify(app=APP_ID)
+        return jsonify(app=APP_ID, version=version)
 
     @app.get("/api/state")
     def state():
@@ -121,6 +136,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
         except json.JSONDecodeError:
             config, config_error = {}, "O config.json está com erro de formatação. Veja a aba Código."
         return jsonify(
+            version=version, outdated=code_version() != version,
             teams=TEAMS, busy=manager.busy, settings=store.settings(), config=config,
             config_error=config_error, events=store.events(), topics=store.topics(),
             videos=[video_summary(v) for v in store.videos()], issues=store.issues(), patches=fixer.patches(store)[:10],
@@ -137,6 +153,18 @@ def create_app(store: Store, manager: Manager) -> Flask:
         if team not in ("pesquisa", "codigo", "remotion", "atualizar"):
             abort(404)
         manager.ask(team)
+        return done(True)
+
+    @app.post("/api/restart")
+    def restart():
+        if store.videos(("uploading",)):
+            raise ValueError("Um vídeo está sendo enviado ao YouTube. Reinicie quando terminar.")
+        start_hidden("--same-window")
+        return done(True)
+
+    @app.post("/api/quit")
+    def leave():
+        app.quit.set()
         return done(True)
 
     @app.post("/api/settings")
@@ -322,20 +350,75 @@ def open_window(url: str) -> None:
     webbrowser.open(url)
 
 
-def already_running(url: str) -> bool:
+def already_running(url: str) -> dict | None:
+    """What the app answering at this address says about itself, if there is one."""
     try:
-        return requests.get(f"{url}/api/ping", timeout=2).json().get("app") == APP_ID
+        answer = requests.get(f"{url}/api/ping", timeout=2).json()
+        return answer if answer.get("app") == APP_ID else None
     except (requests.RequestException, ValueError, AttributeError):
+        return None
+
+
+def _listener(port: int) -> int | None:
+    """Process id behind a port, for versions that could not be asked to leave (Windows)."""
+    if os.name != "nt":
+        return None
+    return find_listener(subprocess.run(
+        ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace",
+        creationflags=common.NO_WINDOW).stdout, port)
+
+
+def find_listener(out: str, port: int) -> int | None:
+    # the state column is translated by Windows; a listener is the one with no remote port
+    found = re.search(rf"^\s*TCP\s+127\.0\.0\.1:{port}\s+\S+:0\s+\S+\s+(\d+)\s*$", out, flags=re.M)
+    return int(found.group(1)) if found else None
+
+
+def replace_running(url: str, port: int) -> bool:
+    """Close an app left open from before an update. Videos in progress resume by themselves
+    in the new one; an upload does not, so that is waited for."""
+    for _ in range(LONG_WAIT // 5):
+        try:
+            state = requests.get(f"{url}/api/state", timeout=5).json()
+        except (requests.RequestException, ValueError):
+            break
+        if not any(v["status"] == "uploading" for v in state.get("videos", [])):
+            break
+        print("Esperando terminar o envio de um vídeo ao YouTube...")
+        time.sleep(5)
+    else:
         return False
+    try:
+        asked = requests.post(f"{url}/api/quit", headers={"X-App": APP_ID}, timeout=5).ok
+    except requests.RequestException:
+        asked = False
+    if not asked:
+        pid = _listener(port)
+        if not pid:
+            return False
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                       creationflags=common.NO_WINDOW)
+    for _ in range(60):
+        if not already_running(url):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def start_hidden(*args: str) -> None:
+    """Start app.py without a console, outside the process tree of whoever asked."""
+    exe = Path(sys.executable)
+    windowless = exe.with_name("pythonw.exe")
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS if os.name == "nt" else 0
+    subprocess.Popen([str(windowless if windowless.exists() else exe), str(ROOT / "app.py"), *args], cwd=ROOT,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=flags, start_new_session=True)
 
 
 def launch_detached(url: str) -> int:
     """Start the app without a console and wait until it answers, so a failure to
     start is shown in the launcher's window instead of vanishing."""
-    exe = Path(sys.executable)
-    windowless = exe.with_name("pythonw.exe")
-    subprocess.Popen([str(windowless if windowless.exists() else exe), str(ROOT / "app.py")], cwd=ROOT,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    start_hidden()
     for _ in range(40):
         if already_running(url):
             return 0
@@ -348,12 +431,21 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-window", action="store_true")
     parser.add_argument("--detach", action="store_true", help="start without a console (ABRIR_APP.bat)")
+    parser.add_argument("--same-window", action="store_true", help="restart behind a window already open")
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args()
     url = f"http://127.0.0.1:{args.port}"
 
-    if already_running(url):
-        open_window(url)
+    running = already_running(url)
+    if running and running.get("version") != code_version():
+        print("Trocando o programa antigo, que ainda estava aberto, pelo novo...")
+        if not replace_running(url, args.port):
+            print("Não consegui fechar o programa antigo. Reinicie o computador e abra o app de novo.")
+            return 1
+        running = None
+    if running:
+        if not args.same_window:
+            open_window(url)
         return 0
     if args.detach:
         return launch_detached(url)
@@ -369,21 +461,25 @@ def main() -> int:
     server = make_server("127.0.0.1", args.port, app, threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     manager.start()
-    if not args.no_window:
+    if not (args.no_window or args.same_window):
         open_window(url)
 
     # Closing the window ends the app, but never in the middle of a video, and not
     # while the autopilot is on. Counting ticks (not clock time) ignores PC sleep.
     idle, seen = 0, 0
     try:
-        while args.no_window or idle < IDLE_LIMIT:
-            time.sleep(10)
+        while (args.no_window or idle < IDLE_LIMIT) and not app.quit.wait(10):
             active = app.last_seen != seen or manager.is_working() or store.settings()["autopilot"]
             idle, seen = 0 if active else idle + 1, app.last_seen
     except KeyboardInterrupt:
         pass
     manager.stop()
     server.shutdown()
+    server.server_close()
+    for _ in range(20):  # let a video in progress close its programs; the next app resumes it
+        if not manager.busy:
+            break
+        time.sleep(0.5)
     return 0
 
 

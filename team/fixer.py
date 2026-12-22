@@ -282,4 +282,4 @@ def update(store: Store) -> str:
     libraries = run([python_exe(), "-m", "pip", "install", "-r", "requirements.txt", "--quiet"], timeout=900)
     if libraries.returncode:
         raise RuntimeError("A versão nova chegou, mas uma biblioteca não foi instalada. Abra pelo ABRIR_APP.bat.")
-    return "Versão nova instalada. Feche o app e abra de novo para usar."
+    return "Versão nova instalada. Clique em Reiniciar para usar."
