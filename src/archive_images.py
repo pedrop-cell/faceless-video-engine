@@ -29,30 +29,47 @@ MIN_SIDE = 600
 OPTIONS_PER_QUERY = 8
 PUBLIC_DOMAIN_BEFORE = 95  # years: older US publications are public domain
 
-REST = 300  # seconds a bank is left alone after refusing us
+REST = 120  # seconds a bank is left alone after refusing us
+PATIENCE = 120  # seconds one build may spend waiting for the same bank
+WIKI_GAP = 0.6  # seconds between two requests to Wikimedia
 
+_waited: dict = {}  # bank -> seconds spent waiting for it so far
 _down: dict = {}  # bank -> when it may be asked again
 _loc_lock, _loc_last = threading.Lock(), [0.0]
+_wiki_lock, _wiki_last = threading.Lock(), [0.0]
 
 
 class Refused(RuntimeError):
     """The bank is limiting us."""
 
 
+def _wait_turn(bank: str) -> None:
+    """Wikimedia blocks bursts from people without an account: one request at a time."""
+    if bank not in ("Wikipedia", "Wikimedia Commons"):
+        return
+    with _wiki_lock:
+        time.sleep(max(0.0, WIKI_GAP - (time.monotonic() - _wiki_last[0])))
+        _wiki_last[0] = time.monotonic()
+
+
 def _get_json(bank: str, url: str, params: dict, headers: dict | None = None,
               again: bool = True) -> dict:
-    """GET with one polite retry when asked to slow down; then the bank rests for a while."""
+    """GET with polite retries when asked to slow down; then the bank rests for a while."""
     if _down.get(bank, 0) > time.monotonic():
         raise Refused(f"{bank} is resting")
-    for attempt in range(2):
+    for attempt in range(3):
+        _wait_turn(bank)
         resp = requests.get(url, headers={**HEADERS, **(headers or {})}, params=params, timeout=30)
-        if resp.status_code == 429 and attempt == 0:
-            wait = resp.headers.get("retry-after", "")
-            if wait.isdigit() and int(wait) > 30:
-                break  # hours, not seconds: no point in waiting
-            time.sleep(int(wait) if wait.isdigit() else 8)
-            continue
-        break
+        if resp.status_code != 429 or attempt == 2:
+            break
+        wait = resp.headers.get("retry-after", "")
+        if wait.isdigit() and int(wait) > 60:
+            break  # hours, not seconds: no point in waiting
+        pause = int(wait) if wait.isdigit() else 8 * (attempt + 1)
+        if _waited.get(bank, 0) + pause > PATIENCE:
+            break
+        _waited[bank] = _waited.get(bank, 0) + pause
+        time.sleep(pause)
     if resp.status_code in (403, 429):
         _down[bank] = time.monotonic() + REST
         raise Refused(f"{bank}: HTTP {resp.status_code}")
@@ -126,6 +143,18 @@ def wikipedia(query: str, limit: int = 2) -> list:
         return []
     return _commons_options(_get_json("Wikimedia Commons", COMMONS_API, {
         "action": "query", "format": "json", "titles": "|".join(f"File:{n}" for n in names), **COMMONS_INFO}))
+
+
+def article_images(title: str, limit: int = 10) -> list:
+    """The pictures inside the English Wikipedia article of a subject: chosen by people who
+    know it, so they fit the story when a search does not."""
+    if not title:
+        return []
+    data = _get_json("Wikipedia", "https://en.wikipedia.org/w/api.php", {
+        "action": "query", "format": "json", "generator": "images", "gimlimit": 50, "titles": title,
+        "redirects": 1, **COMMONS_INFO})
+    small = re.compile(r"\b(icon|logo|flag|coat of arms|symbol|map marker|signature)\b", re.IGNORECASE)
+    return [o for o in _commons_options(data) if not small.search(o["title"])][:limit]
 
 
 def met(query: str, limit: int = 3) -> list:
@@ -247,28 +276,28 @@ def search(query: str, stock: str = "") -> list:
 
 # ------------------------------------------------------------------ choosing
 
-PICK_PROMPT = """You are the picture editor of a YouTube channel that tells true stories. Pick images
-for its scenes.
+PICK_PROMPT = """You are the picture editor of a YouTube channel that tells true stories. Pick the image
+for each moment of the narration.
 
-Narration (in the channel's language):
-{script}
+This part of the video is about: {about}
 
-Each group below is one scene: what was searched, and what the picture should show. For each
-group, look at its images and rank, best first, ONLY the ones that deserve to be on screen (up to
-{keep}). What matters is that a viewer, seeing the image while hearing the narration, feels that it
-shows exactly what is being said:
-- the actual person, place, event or object is the best choice, in a photo of today or of the time,
-  a painting or an engraving;
-- otherwise, a picture whose subject is clearly what the narration talks about at that moment;
-- a photo of today is welcome: the place as it is now, the object, the food, the animal, nature,
-  hands at work. Only avoid one that contradicts the story, such as people in modern clothes
-  passing for characters from another century;
-- prefer strong, colourful, sharp pictures with one clear subject, readable on a phone. Reject
-  blurry scans, pages of text, book covers, logos, diagrams, maps too small to read, colour charts,
-  visible watermarks and collages, unless that very object is the subject.
-An empty ranking is better than an unrelated picture. When a group has none, propose a different,
-more findable English search in "retry" (a concrete person, place, object or action, 2-4 words).
-
+Each group below is one thing to show: what must be on screen, and the exact words spoken meanwhile
+(in the channel's language). For each group, look at its images and rank, best first, ONLY the ones that
+deserve to be on screen (up to {keep}). The test: a viewer hearing those words and seeing that image
+feels it shows exactly what is being said.
+- Best: the actual person, place, event or object, in a photo of today or of the time, a painting or
+  an engraving. The image titles help to tell who or what it is.
+- Good: a picture whose main subject is clearly what those words talk about.
+- Not good enough: a picture that would fit a hundred other videos (a random street, a landscape, a
+  person looking away, a book), one that only shares a word with the search, the right theme in the
+  wrong century or country, a different person with a similar name.
+- Only show modern clothes or objects when the words are about today.
+- Prefer strong, sharp pictures with one clear subject, readable on a phone. Reject blurry scans,
+  pages of text, book covers, logos, diagrams, unreadable maps, colour charts, watermarks and collages,
+  unless that very object is the subject.
+An empty ranking is better than a generic or unrelated picture. When a group has none, propose in "retry" a
+different, more findable English search for the same words (a concrete person, place, object, 2-4 words).
+{pool}
 For each chosen image give "focus": the centre of the main subject as [x, y], from 0 to 1, measured
 from the top left; and "vertical": true if a tall 9:16 crop around that point still tells the story.
 
@@ -277,6 +306,11 @@ Groups:
 
 Return ONLY valid JSON:
 {{"groups": [{{"group": 1, "ranking": [{{"image": "1A", "focus": [0.5, 0.4], "vertical": true}}], "retry": ""}}]}}"""
+
+POOL_NOTE = """
+The images whose label starts with P come from the encyclopedia article of this part. Any group may use them
+when they fit its words. Also return a group 0 ranking the P images that show the subject of this part
+well enough to appear at any moment of it."""
 
 
 def _download(url: str, out: Path, retry: bool = True) -> bool:
@@ -321,97 +355,127 @@ def _point(value) -> tuple:
 
 
 def _by_title(query: str, options: list, keep: int) -> list:
-    """No model available: trust titles that share words with the query."""
-    wanted = {w for w in re.findall(r"\w+", query.lower()) if len(w) > 3}
+    """No model available: trust only titles that have most of the words searched."""
+    wanted = {w[:6] for w in re.findall(r"\w+", query.lower()) if len(w) > 3}
     scored = []
     for position, option in enumerate(options):
-        shared = len(wanted & set(re.findall(r"\w+", option["title"].lower())))
-        if shared:
+        shared = len(wanted & {w[:6] for w in re.findall(r"\w+", option["title"].lower())})
+        if shared and shared >= 0.6 * len(wanted):
             scored.append((-shared, position, option))
     return [{**o, "focus": (0.5, 0.4), "vertical": False} for *_, o in sorted(scored, key=lambda s: s[:2])[:keep]]
 
 
-def _rank(groups: list, script: str, keep: int, config: dict, workdir: Path) -> tuple[list, list]:
-    """groups: [(scene, options)] -> (ranking per group, retry query per group)."""
+def _rank(groups: list, about: str, keep: int, config: dict, workdir: Path, pool: list) -> tuple[list, list, list]:
+    """groups: [(scene, options)], pool: options any scene may use
+    -> (ranking per group, retry query per group, ranking of the pool)."""
     from . import llm
-    jobs = [(g, i, option) for g, (_, options) in enumerate(groups) for i, option in enumerate(options)]
-    with ThreadPoolExecutor(4) as pool:
-        thumbs = list(pool.map(lambda j: _make_thumb(j[2], workdir / f"opt_{j[0]}_{j[1]}.jpg"), jobs))
+    jobs = [("P", i, option) for i, option in enumerate(pool)]
+    jobs += [(g, i, option) for g, (_, options) in enumerate(groups) for i, option in enumerate(options)]
+    with ThreadPoolExecutor(4) as workers:
+        thumbs = list(workers.map(lambda j: _make_thumb(j[2], workdir / f"opt_{j[0]}_{j[1]}.jpg"), jobs))
     labels, images = {}, []
     for (g, i, option), thumb in zip(jobs, thumbs):
         if thumb:
-            label = f"{g + 1}{chr(65 + i)}"
+            label = f"P{i + 1}" if g == "P" else f"{g + 1}{chr(65 + i)}"
             labels[label] = (g, option)
             images.append((f"Image {label}: {option['title'][:90]}", thumb))
-    rankings, retries = [[] for _ in groups], ["" for _ in groups]
+    rankings, retries, general = [[] for _ in groups], ["" for _ in groups], []
     try:
         if not images:
-            return rankings, retries
+            return rankings, retries, general
         answer = llm.generate_json(PICK_PROMPT.format(
-            script=script[:5000], keep=keep,
-            groups="\n".join(f"Group {g + 1}: searched '{scene['query']}'. Should show: "
-                             f"{scene.get('brief') or scene['query']}"
+            about=about or "(see the groups)", keep=keep, pool=POOL_NOTE if pool else "",
+            groups="\n".join(f"Group {g + 1}: must show: {scene.get('show') or scene['query']}. "
+                             f"Searched '{scene['query']}'. Words: \"{scene.get('text', '')}\""
                              for g, (scene, _) in enumerate(groups))),
             config, images=images)
         for row in answer.get("groups") or []:
-            g = int(row.get("group", 0)) - 1
-            if not 0 <= g < len(groups):
+            g = int(row.get("group", -1)) - 1
+            if not -1 <= g < len(groups):
                 continue
-            retries[g] = str(row.get("retry") or "").strip()[:80]
+            if g >= 0:
+                retries[g] = str(row.get("retry") or "").strip()[:80]
+            ranking = general if g == -1 else rankings[g]
             for pick in row.get("ranking") or []:
                 owner, option = labels.get(str(pick.get("image")), (None, None))
-                if owner == g and all(option["key"] != r["key"] for r in rankings[g]):
-                    rankings[g].append({**option, "focus": _point(pick.get("focus")),
-                                        "vertical": pick.get("vertical") is True})
+                if owner is not None and owner in (g, "P") and all(option["key"] != r["key"] for r in ranking):
+                    ranking.append({**option, "focus": _point(pick.get("focus")),
+                                    "vertical": pick.get("vertical") is True})
     except Exception as e:
         print(f"    picture editor unavailable, choosing by title: {str(e)[:120]}")
-        rankings = [_by_title(f"{scene['query']} {scene.get('stock', '')}", options, keep)
-                    for scene, options in groups]
+        rankings = [_by_title(scene["query"], options + pool, keep) for scene, options in groups]
+        # nobody could look at them, but they are the article's own pictures
+        general = [{**o, "focus": (0.5, 0.4), "vertical": False} for o in pool]
     finally:
         for thumb in thumbs:
             if thumb:
                 thumb.unlink(missing_ok=True)
-    return rankings, retries
+    return rankings, retries, general
 
 
-def choose(scenes: list, script: str, config: dict, workdir: Path, avoid: set = frozenset()) -> list:
+GROUPS_PER_CALL = 8  # more pictures than this in one request and the model starts to mix them up
+
+
+def choose(scenes: list, config: dict, workdir: Path, about: str = "", article: str = "",
+           avoid: set = frozenset()) -> list:
     """One shot (or None) per scene: {"image": Path, "focus", "vertical", "close", option fields}.
 
-    scenes: [{"query", "stock", "brief"}] in order. Scenes sharing a query get different
+    scenes: [{"query", "stock", "show", "text"}] in order. Scenes sharing a query get different
     pictures while there are any, then a close-up of one already shown, the way
     documentaries revisit a painting.
+    article: Wikipedia article (English) this part is about.
     avoid: keys of pictures already on screen or turned down by the review."""
     queries = [s["query"] for s in scenes]
-    groups = list({s["query"]: s for s in reversed(scenes) if s["query"]}.values())[::-1]
+    groups = []
+    for query in dict.fromkeys(q for q in queries if q):
+        same = [s for s in scenes if s["query"] == query]
+        groups.append({**same[0], "text": " / ".join(s.get("text", "") for s in same)})
     if not groups:
         return [None] * len(scenes)
-    keep = max(2, max(queries.count(s["query"]) for s in groups))
+    keep = max(3, max(queries.count(s["query"]) for s in groups) + 1)
+    try:
+        pool = [o for o in article_images(article) if o["key"] not in avoid]
+    except Exception as e:
+        print(f"    article pictures failed for '{article}': {str(e)[:120]}")
+        pool = []
 
-    def with_options(wanted: list) -> list:
-        return [(s, [o for o in search(s["query"], s.get("stock", "")) if o["key"] not in avoid]
-                 [:OPTIONS_PER_QUERY]) for s in wanted]
+    def rank(wanted: list, pool: list) -> tuple:
+        rankings, retries, general = [], [], []
+        for first in range(0, len(wanted), GROUPS_PER_CALL):
+            some = [(s, [o for o in search(s["query"], s.get("stock", "")) if o["key"] not in avoid]
+                     [:OPTIONS_PER_QUERY]) for s in wanted[first:first + GROUPS_PER_CALL]]
+            a, b, c = _rank(some, about, keep, config, workdir, pool)
+            rankings, retries, general = rankings + a, retries + b, general + c
+        return rankings, retries, general
 
-    rankings, retries = _rank(with_options(groups), script, keep, config, workdir)
+    rankings, retries, general = rank(groups, pool)
     # nothing suitable: one more search, by the editor's idea or the scene's everyday subject
     again = [(i, {**s, "query": retries[i] or s.get("stock") or ""})
              for i, s in enumerate(groups) if not rankings[i]]
     again = [(i, s) for i, s in again if s["query"] and s["query"] != groups[i]["query"]]
     if again:
-        second, _ = _rank(with_options([{**s, "stock": s["query"]} for _, s in again]),
-                          script, keep, config, workdir)
+        second, *_ = rank([{**s, "stock": s["query"]} for _, s in again], [])
         for (i, _), ranking in zip(again, second):
             rankings[i] = ranking
 
     ready, used = {}, set(avoid)  # query -> shots already on disk
-    for scene, ranking in zip(groups, rankings):
-        shots = ready[scene["query"]] = []
+
+    def take(ranking: list, wanted: int) -> list:
+        shots = []
         for option in ranking:
-            if len(shots) >= queries.count(scene["query"]):
+            if len(shots) >= wanted:
                 break
             image = workdir / f"pick_{uuid.uuid4().hex[:10]}"
             if option["key"] not in used and _download(option["url"], image) and _usable(image):
                 used.add(option["key"])
                 shots.append({**option, "image": image})
+        return shots
+
+    for scene, ranking in zip(groups, rankings):
+        ready[scene["query"]] = take(ranking, queries.count(scene["query"]))
+    for scene in groups:  # still nothing: the subject itself, from its own article
+        if not ready[scene["query"]]:
+            ready[scene["query"]] = take(general, 1)
     turn: dict = {}
     result = []
     for query in queries:

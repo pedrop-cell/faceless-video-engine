@@ -123,6 +123,14 @@ def _silence(seconds: float, out_path: Path) -> None:
     )
 
 
+def with_rate_shift(config: dict, plan: dict) -> dict:
+    """The config with the voice speed this script needs to end on time."""
+    tts_cfg = config.get("tts", {})
+    if not plan.get("rate_shift"):
+        return config
+    return {**config, "tts": {**tts_cfg, "rate": _fmt_rate(tts_cfg.get("rate", "+8%"), int(plan["rate_shift"]))}}
+
+
 def make_voiceover(text: str, config: dict, out_mp3: Path, narrator: Path) -> list:
     """Generate out_mp3 and return [{word, start, end}, ...] timings in seconds.
 

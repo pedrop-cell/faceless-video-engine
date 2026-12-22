@@ -27,7 +27,6 @@
     "height": 1920,
     "fps": 30,
     "target_seconds": 45,
-    "clips_count": 9,
     "transition_seconds": 0.35,
     "music_volume": 0.12,
     "_comment_ai_image_ratio": "0 desliga as imagens de IA. Com archive_images ligado, as cenas sem imagem de arquivo reaproveitam uma imagem anterior do mesmo vídeo.",
@@ -47,7 +46,7 @@
     ],
     "_comment_archive_images": "true: cada cena tenta primeiro uma imagem real de arquivo (Wikimedia Commons, depois Openverse): pinturas, gravuras, mapas e fotos do assunto de verdade. Ideal para história.",
     "archive_images": true,
-    "_comment_seconds_per_clip": "Vídeo longo: troca de imagem a cada N segundos.",
+    "_comment_seconds_per_clip": "Troca de imagem a cada N segundos, em média, sempre entre uma frase e outra.",
     "seconds_per_clip": 5
   },
   "tts": {
@@ -57,12 +56,8 @@
     "dynamic": true
   },
   "llm": {
-    "_comment": "model handles bulk utility calls. quality_model is used for the few calls a day where the writing is the product (topic research, the script, the critic review); it falls back down the chain automatically if its free-tier quota runs out.",
-    "provider": "gemini",
-    "model": "gemini-flash-latest",
-    "quality_model": "gemini-2.5-pro",
-    "_comment_search_model": "Modelo que pesquisa no Google antes de responder. Só alguns incluem a busca no plano grátis.",
-    "search_model": "gemini-2.5-flash"
+    "_comment": "O programa escolhe sozinho entre os modelos grátis do Gemini: os melhores escrevem, os leves fazem o resto. Para forçar um modelo, use quality_model (escrita) e model (o resto).",
+    "provider": "gemini"
   },
   "captions": {
     "_comment": "O visual se ajusta sozinho ao formato. Para usar outra fonte instalada, inclua font, font_size, primary_color e highlight_color (cores ASS, &HAABBGGRR)."
@@ -103,11 +98,10 @@
   "_comment_schedule_time": "Local time the daily scheduled task fires, 24h format.",
   "schedule_time": "09:00",
   "longform": {
-    "_comment": "The weekly long-form countdown video: how many items, how long each runs, and when it builds.",
+    "_comment": "O vídeo longo. items_count vale para os vídeos em lista.",
+    "_comment_target_minutes": "Duração do vídeo longo. O roteiro é ajustado até a narração gravada ficar perto disso.",
+    "target_minutes": 10,
     "items_count": 8,
-    "item_words": 135,
-    "intro_words": 45,
-    "outro_words": 35,
     "width": 1920,
     "height": 1080,
     "schedule_day": "Sunday",

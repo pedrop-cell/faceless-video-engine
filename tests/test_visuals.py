@@ -7,7 +7,7 @@ from unittest import mock
 from PIL import Image
 
 from src import archive_images as banks
-from src import captions, framing, visuals
+from src import captions, framing, scenes, visuals
 
 CONFIG = {"video": {"width": 1080, "height": 1920, "fps": 30, "archive_images": True}}
 
@@ -29,7 +29,8 @@ class ChooseTest(unittest.TestCase):
         def save(url, out, retry=True):
             Image.new("RGB", (900, 900), "red").save(out, "PNG")
             return True
-        for target, value in (("search", lambda q, stock="": self.found.get(q, [])), ("_download", save)):
+        for target, value in (("search", lambda q, stock="": self.found.get(q, [])), ("_download", save),
+                              ("article_images", lambda title: self.found.get(f"article {title}", []))):
             patcher = mock.patch.object(banks, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -41,8 +42,9 @@ class ChooseTest(unittest.TestCase):
         visuals.save_scenes([{"kind": "arquivo", "query": "", "term": "", "shot": {
             **option(k, licence), "image": "p"}} for k, licence in keys], folder)
 
-    def choose(self, *queries, stock="thing"):
-        return banks.choose([{"query": q, "stock": stock, "brief": ""} for q in queries], "s", {}, self.dir)
+    def choose(self, *queries, stock="thing", article=""):
+        return banks.choose([{"query": q, "stock": stock, "show": "", "text": ""} for q in queries], {}, self.dir,
+                            article=article)
 
     def test_follows_the_editor_and_repeats_as_close_up(self):
         self.found = {"a": [option("1"), option("2"), option("3")]}
@@ -59,8 +61,20 @@ class ChooseTest(unittest.TestCase):
                         {"groups": [{"group": 1, "ranking": [{"image": "1A"}]}]}]
         self.assertEqual(self.choose("a")[0]["key"], "Banco:2")
 
+    def test_the_article_covers_what_the_search_does_not_find(self):
+        self.found = {"a": [option("1")], "article Velcro": [option("7"), option("8")]}
+        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}]}, {"group": 2, "ranking": [{"image": "P2"}]},
+                                    {"group": 3, "ranking": []}, {"group": 0, "ranking": [{"image": "P1"}]}]}]
+        shots = self.choose("a", "b", "c", stock="", article="Velcro")
+        self.assertEqual([s["key"] for s in shots], ["Banco:1", "Banco:8", "Banco:7"])
+
+    def test_a_title_sharing_one_word_is_not_enough(self):
+        self.found = {"lisbon earthquake 1755": [option("1", title="Lisbon tram")]}
+        self.model.side_effect = RuntimeError("quota")
+        self.assertEqual(self.choose("lisbon earthquake 1755", stock=""), [None])
+
     def test_titles_decide_without_a_model(self):
-        self.found = {"velcro dog": [option("1", title="A boat"), option("2", title="Velcro strip")]}
+        self.found = {"velcro dog": [option("1", title="A boat"), option("2", title="Velcro on a dog")]}
         self.model.side_effect = RuntimeError("quota")
         self.assertEqual(self.choose("velcro dog", stock="")[0]["key"], "Banco:2")
 
@@ -84,10 +98,11 @@ class ChooseTest(unittest.TestCase):
         def clip(still, seconds, w, h, fps, out, focus):
             out.touch()
         with mock.patch("src.ai_images.ken_burns", clip), mock.patch("builtins.print"), \
-                mock.patch.dict("os.environ", {"PEXELS_API_KEY": ""}), \
-                mock.patch.object(visuals, "_cache_clip", return_value=False):
+                mock.patch.dict("os.environ", {"PEXELS_API_KEY": ""}):
             cfg = {"video": {**CONFIG["video"], "ai_image_ratio": 0}}
-            visuals.fetch_clips(["x", "y"], 2, cfg, self.dir, archive_queries=["a", "a"])
+            shot = {"query": "a", "stock": "x", "show": "a thing"}
+            visuals.fetch_clips([shot, shot], [{"start": 0, "end": 2, "text": ""}, {"start": 2, "end": 4, "text": ""}],
+                                cfg, self.dir)
         return [(s["kind"], s["shot"]["key"]) for s in visuals.load_scenes(self.dir)]
 
     def test_a_repair_changes_only_the_scene_sent_back(self):
@@ -101,9 +116,44 @@ class ChooseTest(unittest.TestCase):
 
     def test_timeline(self):
         self.on_screen(self.dir, ("1", "CC0"), ("2", "CC0"))
-        a, b = visuals.timeline(self.dir, words("um dois três quatro"), 1.7, 0.1, "intro", 10)
-        self.assertEqual((a["start"], a["end"], b["end"], a["text"], b["text"]),
-                         (10, 10.8, 11.6, "um dois", "três quatro"))
+        cuts = [{"start": 0, "end": 0.8, "text": "um dois"}, {"start": 0.8, "end": 1.7, "text": "três"}]
+        a, b = visuals.timeline(self.dir, cuts, "intro", 10)
+        self.assertEqual((a["start"], a["end"], b["end"], a["text"], b["title"]), (10, 10.8, 11.7, "um dois", "2"))
+
+
+class ScenesTest(unittest.TestCase):
+    TEXT = ("Em 1518 uma mulher saiu de casa e começou a dançar. Não havia música nenhuma, e ela dançou por seis dias. "
+            "Uma semana depois eram trinta pessoas na praça. O governo contratou músicos, achando que ajudaria.")
+
+    def test_pictures_change_between_ideas(self):
+        spoken = words(self.TEXT)
+        cuts = scenes.split(spoken, 16, 4)
+        self.assertEqual(" ".join(c["text"] for c in cuts), self.TEXT)
+        self.assertEqual((cuts[0]["start"], cuts[-1]["end"]), (0, 16))
+        self.assertTrue(all(a["end"] == b["start"] for a, b in zip(cuts, cuts[1:])))
+        self.assertTrue(all(c["text"][-1] in ".,;" for c in cuts), [c["text"] for c in cuts])
+        self.assertTrue(all(2 <= c["end"] - c["start"] <= 6.5 for c in cuts))
+
+    def test_text_without_punctuation_and_a_single_word(self):
+        self.assertGreater(len(scenes.split(words("a " * 60), 24, 4)), 3)
+        self.assertEqual(len(scenes.split(words("oi"), 1, 4)), 1)
+
+    def test_each_scene_is_directed_and_a_new_narration_starts_over(self):
+        folder = Path(tempfile.mkdtemp())
+        answer = {"scenes": [{"n": "1", "query": "Strasbourg", "stock": "woman dancing", "show": "a woman"}]}
+
+        def part(text):
+            return {"dir": folder, "about": "Epidemia", "words": words(text), "seconds": 16}
+        with mock.patch("src.llm.generate_json", return_value=answer) as model:
+            first, again = part(self.TEXT), part(self.TEXT)
+            scenes.plan([first], "T", CONFIG)
+            self.assertEqual({s["query"] for s in first["shots"]}, {"Strasbourg"})  # scenes it forgot follow the last
+            self.assertEqual(len(first["shots"]), len(first["scenes"]))
+            scenes.plan([again], "T", CONFIG)
+            self.assertEqual((model.call_count, again["shots"]), (1, first["shots"]))
+            visuals.save_scenes([None], folder)
+            scenes.plan([part("Outro texto, bem diferente.")], "T", CONFIG)
+            self.assertEqual((model.call_count, visuals.load_scenes(folder)), (2, []))
 
 
 ORIGINAL_SEARCH = banks.search

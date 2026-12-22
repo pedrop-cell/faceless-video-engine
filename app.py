@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 
-from src import upload  # noqa: E402
-from team import common, creation, fixer, repair  # noqa: E402
+from src import llm, upload  # noqa: E402
+from team import common, creation, fixer, repair, uninstall  # noqa: E402
 from team.manager import TEAMS, Manager, has_key  # noqa: E402
 from team.store import DEFAULT_SETTINGS, Store  # noqa: E402
 
@@ -47,7 +47,7 @@ CONFIG_FIELDS = {
     "short_seconds": ("video.target_seconds", int, 20, 170),
     "music_volume": ("video.music_volume", float, 0, 0.5),
     "long_items": ("longform.items_count", int, 3, 15),
-    "long_item_words": ("longform.item_words", int, 60, 400),
+    "long_minutes": ("longform.target_minutes", int, 3, 30),
 }
 TEAM_LIMITS = {"shorts_per_day": (0, 3), "longs_per_week": (0, 7), "research_hours": (1, 72),
                "code_hours": (1, 168), "max_waiting": (1, 20)}
@@ -60,6 +60,7 @@ def config_values() -> dict:
         for part in dotted.split("."):
             node = node.get(part, "") if isinstance(node, dict) else ""
         out[name] = node
+    out["long_minutes"] = common.long_minutes(config)  # configs from before this setting
     out["privacy"] = config.get("upload", {}).get("privacy", "private")
     return out
 
@@ -167,6 +168,20 @@ def create_app(store: Store, manager: Manager) -> Flask:
         app.quit.set()
         return done(True)
 
+    @app.get("/api/uninstall")
+    def what_goes():
+        return jsonify(uninstall.inventory())
+
+    @app.post("/api/uninstall")
+    def remove_everything():
+        if str(body().get("confirm") or "").strip().upper() != uninstall.CONFIRMATION:
+            raise ValueError(f"Para confirmar, digite {uninstall.CONFIRMATION}.")
+        if store.videos(("uploading",)):
+            raise ValueError("Um vídeo está sendo enviado ao YouTube. Tente quando terminar.")
+        uninstall.start(port=int(request.host.rpartition(":")[2]))
+        app.quit.set()
+        return done(True)
+
     @app.post("/api/settings")
     def settings():
         data, changes = body(), {}
@@ -203,6 +218,9 @@ def create_app(store: Store, manager: Manager) -> Flask:
                             ("youtube_api", "YOUTUBE_API_KEY")):
             if str(data.get(field) or "").strip():
                 common.set_env_key(name, str(data[field]))
+                if field == "gemini":
+                    llm.forget_limits()
+                    store.set("paused_until", 0)
         manager.ask("codigo")
         return done(True)
 
@@ -246,7 +264,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
             return done(manager.revise(video_id, str(body().get("wish") or "").strip()[:1500]))
         if action == "publish" and not upload.TOKEN_FILE.exists():
             raise ValueError("Conecte o YouTube em Ajustes antes de enviar.")
-        actions = {"approve": manager.approve, "publish": manager.publish, "reject": manager.reject,
+        actions = {"approve": manager.approve, "publish": manager.publish, "reject": manager.reject, "remake": manager.remake,
                    "retry": manager.retry, "cancel": manager.cancel}
         if action == "folder":
             folder = creation.video_dir(video_id)

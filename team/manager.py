@@ -15,14 +15,16 @@ import threading
 import time
 from datetime import datetime
 
-from src import longform_gen, music, remotion_render, script_gen, upload
+from src import llm, longform_gen, music, remotion_render, script_gen, upload
 
-from . import creation, fixer, guard, repair, research, review
+from . import creation, fixer, guard, repair, research, review, writer
 from .common import load_config, log_error
 from .store import Store
 
-MAX_SCRIPT_ROUNDS = 2  # rewrites after the first draft
-MAX_REPAIRS = 2        # times a finished video goes back to have its defects fixed
+MAX_SCRIPT_ROUNDS = 3  # rewrites after the first draft
+MAX_TIMINGS = 3        # recordings while the script is brought to the wanted length
+MAX_RATE_SHIFT = 12    # percent the voice may change its speed and still sound natural
+MAX_REPAIRS = 3        # times a finished video goes back to have its defects fixed
 
 TEAMS = {
     "gestor": "Gestor",
@@ -227,6 +229,8 @@ class Manager:
     def _production_loop(self) -> None:
         self._prepare()
         self._maintain()
+        if self.store.get("paused_until", 0) > time.time():
+            return
         queue = self.store.videos(("queued",))
         if queue:
             self._work_on(queue[0])
@@ -247,6 +251,13 @@ class Manager:
             if not self._stop.is_set():  # closing the app is not a cancellation
                 self.store.update_video(video_id, status="cancelled", step="")
                 self.store.event("gestor", "Produção cancelada", "aviso", video_id)
+        except llm.DailyLimit as e:
+            # a script by the weaker models would only be thrown away: wait for the good ones
+            at = datetime.fromtimestamp(e.until)
+            self.store.set("paused_until", e.until)
+            self.store.update_video(video_id, status="queued", step="", error="O limite grátis de hoje do Gemini "
+                                    f"acabou. O vídeo continua sozinho a partir das {at:%H:%M}, com o app aberto.")
+            self.store.event("gestor", f"Limite grátis do Gemini no fim. A produção volta às {at:%H:%M}", "aviso", video_id)
         except Exception as e:
             message = str(e) if isinstance(e, creation.BuildFailed) else log_error(f"video {video_id}")
             self.store.update_video(video_id, status="failed", step="", error=message)
@@ -290,16 +301,15 @@ class Manager:
 
         if not video["data"].get("plan"):
             video = step("criacao", "roteiro", f"escrever o roteiro de \"{title}\"")
-            plan = creation.write_plan(video, config)
+            plan = writer.write_plan(video, config)
             video = save(plan=plan, script_review=None, script_rounds=0)
             self.store.update_video(video_id, title=plan["title"])
 
         if video["data"].get("feedback"):
             video = step("criacao", "roteiro", "refazer o roteiro com o seu pedido")
             wish = {"problem": "Pedido do dono do canal: " + video["data"]["feedback"]}
-            plan = creation.naturalize(video["data"]["plan"], config, [wish],
-                                       video["data"]["dossier"]["text"])
-            video = save(plan=plan, feedback=None, script_review=None, script_rounds=0)
+            plan = writer.rewrite(video["data"]["plan"], config, [wish], video["data"]["dossier"]["text"])
+            video = save(plan=plan, feedback=None, script_review=None, script_rounds=0, seconds=None)
 
         best = None  # (plan, verdict) before the last correction
         while not video["data"].get("script_review"):
@@ -318,7 +328,13 @@ class Manager:
                 break
             video = step("criacao", "roteiro", f"corrigir {_points(todo)} do roteiro")
             old = video["data"]["plan"]
-            plan = creation.naturalize(old, config, todo, video["data"]["dossier"]["text"])
+            try:
+                plan = writer.rewrite(old, config, todo, video["data"]["dossier"]["text"])
+            except llm.DailyLimit:
+                raise
+            except Exception:  # the script before the correction is still good to use
+                self.store.event("criacao", f"A correção do roteiro não respondeu: {log_error('rewrite')}", "aviso", video_id)
+                plan = old
             if plan == old:  # no usable rewrite came back
                 video = save(script_review=verdict)
                 break
@@ -327,11 +343,26 @@ class Manager:
                          fixes=video["data"].get("fixes", []) + [{**p, "where": "roteiro"} for p in todo])
         self.store.update_video(video_id, title=video["data"]["plan"]["title"])
 
+        if not video["data"].get("seconds"):
+            before = video["data"]["plan"]
+            video = self._fit_time(video_id, config, cancelled, step, save)
+            if writer.changed(before, video["data"]["plan"]):  # new sentences came in after the review
+                step("revisao", "revisao_roteiro", "conferir o que mudou no roteiro")
+                verdict = review.review_script(video, config)
+                self._tell(verdict, "roteiro ajustado ao tempo", video_id)
+                wrong = [p for p in verdict["problems"] if p["severity"] == "grave"]
+                if wrong:
+                    step("criacao", "roteiro", f"corrigir {_points(wrong)} do roteiro")
+                    plan = writer.rewrite(video["data"]["plan"], config, wrong, video["data"]["dossier"]["text"])
+                    video = save(plan=plan)
+                    verdict = review.review_script(video, config)
+                video = save(script_review=verdict)
+
         while not video["data"].get("video_review"):
             repairing = video["data"].get("repairing")  # the verdict that sent it back
             if repairing or not video["data"].get("file"):
                 video = step("criacao", "montagem", "trocar as partes com defeito e montar de novo" if repairing
-                             else "gravar a voz, buscar imagens e montar o vídeo")
+                             else "buscar imagens e montar o vídeo")
                 try:
                     result = creation.produce(video, lambda ln: self._progress(video_id, ln), cancelled)
                 except creation.BuildFailed as e:
@@ -361,6 +392,34 @@ class Manager:
 
         self.store.update_video(video_id, status="waiting", step="")
         self.store.event("gestor", "Pronto para você assistir e decidir", "ok", video_id)
+
+    def _fit_time(self, video_id: int, config: dict, cancelled: threading.Event, step, save) -> dict:
+        """Record the narration and correct the script until it lasts what the person asked,
+        before spending time on pictures. What little is left over, the voice makes up by
+        speaking slightly faster or slower."""
+        attempt = 0
+        while True:
+            video = step("criacao", "montagem", "gravar a voz e conferir o tempo")
+            plan, kind = video["data"]["plan"], video["kind"]
+            seconds = creation.record(video, lambda ln: self._progress(video_id, ln), cancelled)
+            wanted = writer.wanted_seconds(kind, config)
+            clock = f"{seconds // 60:.0f}:{seconds % 60:02.0f} de {wanted // 60:.0f}:{wanted % 60:02.0f}"
+            if "rate_shift" not in plan:
+                writer.learn_pace(plan, seconds, config)
+            if writer.on_time(seconds, kind, config) or "rate_shift" in plan:
+                break
+            attempt += 1
+            new = plan
+            if attempt < MAX_TIMINGS:
+                step("criacao", "montagem", f"ajustar o roteiro ao tempo ({clock} pedidos)")
+                new = writer.fit_length(plan, kind, config, video["data"]["dossier"]["text"])
+            if new == plan:
+                shift = round(100 * (seconds / wanted - 1))
+                new = {**plan, "rate_shift": max(-MAX_RATE_SHIFT, min(MAX_RATE_SHIFT, shift))}
+            video = save(plan=new)
+        good = writer.on_time(seconds, kind, config)
+        self.store.event("criacao", f"Tempo da narração: {clock} pedidos", "ok" if good else "aviso", video_id)
+        return save(seconds=seconds)
 
     def _drop_unfixed(self, video_id: int) -> None:
         """Leave in "fixes" only what the last review no longer complains about."""
@@ -447,12 +506,23 @@ class Manager:
             self.store.event("gestor", "Você descartou o vídeo", video_id=video_id)
         return done
 
+    def remake(self, video_id: int) -> bool:
+        """Start the same topic over: new research, new script, new video."""
+        if not self.store.move_video(video_id, ("waiting", "approved", "failed", "cancelled", "rejected"), "queued"):
+            return False
+        creation.clear_work(video_id)
+        self.store.update_video(video_id, error="", data=dict.fromkeys((
+            "dossier", "plan", "script_review", "script_rounds", "fixes", "feedback", "seconds", "file", "scenes",
+            "video_review", "repairing", "repairs", "thumb_custom", "reserve_voice")))
+        self.store.event("gestor", "Você pediu para refazer do zero", video_id=video_id)
+        return True
+
     def revise(self, video_id: int, wish: str) -> bool:
         """Send a finished video back. With a wish the script changes; without, only the build."""
         if not self.store.move_video(video_id, ("waiting", "approved", "failed", "cancelled", "rejected"), "queued"):
             return False
         creation.clear_work(video_id)
-        reset = {"file": None, "video_review": None, "repairing": None, "repairs": 0}
+        reset = {"file": None, "video_review": None, "repairing": None, "repairs": 0, "seconds": None}
         if wish:
             reset.update(feedback=wish, fixes=None)
         else:

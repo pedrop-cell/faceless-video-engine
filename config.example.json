@@ -58,10 +58,8 @@
   },
 
   "llm": {
-    "_comment": "model handles bulk utility calls. quality_model is used for the few calls a day where the writing is the product (topic research, the script, the critic review); it falls back down the chain automatically if its free-tier quota runs out.",
-    "provider": "gemini",
-    "model": "gemini-flash-latest",
-    "quality_model": "gemini-2.5-pro"
+    "_comment": "The engine picks among the free Gemini models by itself: the best ones write, the light ones do the rest. To force one, set quality_model (writing) and model (everything else).",
+    "provider": "gemini"
   },
 
   "captions": {

@@ -52,7 +52,7 @@ def _probe_duration(path: Path) -> float:
     return float(proc.stdout.strip())
 
 
-def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
+def render(raw_clips: list, cuts: list, voice_mp3: Path, words: list, hook: str | None,
            config: dict, workdir: Path, out_file: Path,
            music: Path | None, logo: Path | None) -> Path:
     pd = project_dir()
@@ -60,8 +60,6 @@ def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
     look = captions.style(config)
     td = float(v.get("transition_seconds", 0.35))
     total = _probe_duration(voice_mp3) + 0.6
-    n = len(raw_clips)
-    per_clip = (total + (n - 1) * td) / n
 
     stage = pd / "public" / f"run_{uuid.uuid4().hex[:8]}"
     stage.mkdir(parents=True, exist_ok=True)
@@ -82,7 +80,7 @@ def render(raw_clips: list, voice_mp3: Path, words: list, hook: str | None,
             "width": v["width"], "height": v["height"], "fps": v["fps"],
             "durationSec": round(total, 3),
             "clips": clips_rel,
-            "clipSec": round(per_clip, 3),
+            "starts": [cut["start"] for cut in cuts],
             "transitionSec": td,
             "lines": captions.timeline(words, config, hook),
             "hook": None,

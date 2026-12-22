@@ -7,6 +7,7 @@ const link = (url) => (/^https?:\/\//.test(url || "") ? esc(url) : "#");
 let S = null;            // latest state from the server
 let view = "painel";
 let shown = "";          // last HTML drawn, so an unchanged screen is never touched
+let gone = false;        // uninstalled: nothing left to talk to
 let detail = null;       // {id, updated} of the open video
 
 const STATUS = {
@@ -202,12 +203,16 @@ function ajustes() {
       <div class="pair"><label class="field">Voz<select name="voice">${Object.entries(voices).map(([id, n]) => `<option value="${esc(id)}" ${id === c.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
       ${num("short_seconds", "Duração do Short (segundos)", c.short_seconds, 20, 170)}
       <label class="field">Volume da trilha<select name="music_volume">${Object.entries(volumes).map(([id, n]) => `<option value="${id}" ${+id === +c.music_volume ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-      ${num("long_items", "Histórias no vídeo longo", c.long_items, 3, 15)}
-      ${num("long_item_words", "Palavras por história", c.long_item_words, 60, 400, `Dá cerca de ${Math.round((c.long_items * c.long_item_words + 80) / 150)} min por vídeo.`)}</div></fieldset>`}
+      ${num("long_minutes", "Duração do vídeo longo (minutos)", c.long_minutes, 3, 30, "A partir de 8 minutos o YouTube permite anúncios no meio.")}
+      ${num("long_items", "Histórias nos vídeos em lista", c.long_items, 3, 15)}</div>
+      <p class="soft small">A equipe grava a voz, mede o tempo e ajusta o roteiro. O vídeo pode variar até 10% do que você pedir.</p></fieldset>`}
     ${S.config_error ? "" : `<fieldset><legend>Envio ao YouTube</legend>
       <label class="field">Quem vê o vídeo quando ele sobe<select name="privacy">${Object.entries(privacies).map(([id, n]) => `<option value="${id}" ${id === c.privacy ? "selected" : ""}>${n}</option>`).join("")}</select>
       <small>Em Privado, só você vê até publicar no YouTube Studio. Em Público, o vídeo vai ao ar assim que você aprovar.</small></label></fieldset>`}
-    <div><button class="main">Salvar ajustes</button></div></form>`;
+    <div><button class="main">Salvar ajustes</button></div></form>
+  <fieldset style="margin-top:32px"><legend>Desinstalar</legend>
+    <p>Apaga deste computador o programa, os vídeos, as chaves e a conexão com o YouTube. O que já está no YouTube continua lá.</p>
+    <div><button data-uninstall>Desinstalar e apagar tudo</button></div></fieldset>`;
 }
 
 const SCREENS = { painel, temas, videos, codigo, ajustes };
@@ -261,10 +266,10 @@ async function openVideo(id) {
   const [label, tone] = STATUS[v.status];
   const b = (action, text, cls = "") => `<button class="${cls}" data-act="${action}">${text}</button>`;
   const buttons = {
-    waiting: b("approve", S.youtube.connected ? "Aprovar e enviar ao YouTube" : "Aprovar", "main") + b("rebuild", "Montar de novo") + b("reject", "Descartar", "quiet"),
+    waiting: b("approve", S.youtube.connected ? "Aprovar e enviar ao YouTube" : "Aprovar", "main") + b("rebuild", "Montar de novo") + b("remake", "Refazer do zero") + b("reject", "Descartar", "quiet"),
     approved: b("publish", "Enviar ao YouTube", "main") + b("reject", "Descartar", "quiet"),
-    failed: b("retry", "Continuar de onde parou", "main") + b("reject", "Descartar", "quiet"),
-    cancelled: b("retry", "Continuar de onde parou", "main") + b("reject", "Descartar", "quiet"),
+    failed: b("retry", "Continuar de onde parou", "main") + b("remake", "Refazer do zero") + b("reject", "Descartar", "quiet"),
+    cancelled: b("retry", "Continuar de onde parou", "main") + b("remake", "Refazer do zero") + b("reject", "Descartar", "quiet"),
     queued: b("cancel", "Cancelar"), working: b("cancel", "Cancelar"),
   }[v.status] || "";
   const canRevise = ["waiting", "approved", "rejected"].includes(v.status) && v.script;
@@ -284,7 +289,22 @@ async function openVideo(id) {
   if (!box.open) box.showModal();
 }
 
+async function askUninstall() {
+  const info = await (await fetch("/api/uninstall")).json();
+  detail = null;
+  $("#detail").innerHTML = `<div class="head"><h1>Desinstalar e apagar tudo</h1><button class="quiet" data-act="close">Fechar</button></div>
+    ${info.problem ? `<div class="notice"><p>${esc(info.problem)}</p></div><p class="soft small">${esc(info.folder)}</p>` : `<form id="uninstall">
+    <p>Esta pasta será apagada para sempre, sem passar pela Lixeira:<br><b>${esc(info.folder)}</b></p>
+    <p>São ${grade(info.gigabytes)} GB, com ${plural(info.videos, "vídeo", "vídeos")}, os roteiros, as chaves, os ajustes e a conexão com o YouTube. Se quiser guardar algum vídeo, copie antes.</p>
+    ${info.others.length ? `<div class="notice"><p>A pasta também tem arquivos que não são do programa, e eles serão apagados junto: <b>${info.others.map(esc).join(", ")}</b></p></div>` : ""}
+    <p class="soft">Python, ffmpeg, Node.js e Git continuam instalados, porque outros programas podem usar. Para tirar também a permissão no Google, abra <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener">as conexões da sua conta</a>.</p>
+    <label class="field">Digite APAGAR para confirmar<input name="confirm" autocomplete="off" required></label>
+    <div><button class="danger">Apagar tudo</button></div></form>`}`;
+  $("#detail").showModal();
+}
+
 async function refresh() {
+  if (gone) return;
   try {
     const before = S?.version;
     S = await (await fetch("/api/state")).json();
@@ -304,7 +324,7 @@ async function refresh() {
 }
 
 /* ---------- actions ---------- */
-const DONE = { approve: "Aprovado", publish: "Enviando ao YouTube", reject: "Descartado", retry: "De volta à fila", cancel: "Cancelando", folder: "" };
+const DONE = { approve: "Aprovado", publish: "Enviando ao YouTube", reject: "Descartado", retry: "De volta à fila", cancel: "Cancelando", remake: "De volta à fila, com pesquisa e roteiro novos", folder: "" };
 
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("button");
@@ -323,12 +343,13 @@ document.addEventListener("click", async (e) => {
     const text = `Corrija este problema no faceless-video-engine:\n\n${i.title}\nArquivo: ${i.file || "não identificado"}\n\n${i.detail}\n\nSugestão da equipe de código: ${i.suggestion}`;
     navigator.clipboard.writeText(text).then(() => toast("Copiado. Cole na conversa com o Claude."), () => toast("Não consegui copiar. Selecione o texto em Detalhes técnicos."));
   } else if ("connect" in d) post("youtube/connect", {}, "Entre com a conta do canal na janela do navegador");
+  else if ("uninstall" in d) askUninstall();
   else if (d.act === "close") $("#detail").close();
   else if (d.act) {
     const id = detail.id;
     const ok = d.act === "rebuild" ? await post(`videos/${id}/revise`, {}, "De volta à fila para montar de novo")
       : await post(`videos/${id}/${d.act}`, {}, DONE[d.act]);
-    if (ok && ["reject", "rebuild"].includes(d.act)) $("#detail").close();
+    if (ok && ["reject", "rebuild", "remake"].includes(d.act)) $("#detail").close();
     else if (ok && d.act !== "folder") openVideo(id);
   }
 });
@@ -340,6 +361,11 @@ document.addEventListener("submit", async (e) => {
   if (form.id === "own-topic" && await post("topics", data, "Entrou na fila de produção")) { form.reset(); draw(true); }
   if (form.id === "keys-form" && await post("keys", data, "Chaves salvas")) draw(true);
   if (form.id === "settings-form" && await post("settings", data, "Ajustes salvos")) draw(true);
+  if (form.id === "uninstall") {
+    gone = true;
+    if (await post("uninstall", data)) document.body.innerHTML = `<main style="grid-column:1/-1"><h1>Apagando o Canal Dark</h1><p>Pode fechar esta janela. Um aviso aparece quando terminar.</p></main>`;
+    else gone = false;
+  }
   if (form.id === "revise" && await post(`videos/${detail.id}/revise`, data, "A Criação vai refazer com o seu pedido")) $("#detail").close();
 });
 

@@ -23,7 +23,7 @@ export type ShortProps = {
   fps: number;
   durationSec: number;
   clips: string[];
-  clipSec: number;
+  starts: number[]; // second at which each clip begins
   transitionSec: number;
   lines: Line[];
   hook: Hook | null;
@@ -51,7 +51,7 @@ export const defaultShortProps: ShortProps = {
   fps: 30,
   durationSec: 45,
   clips: [],
-  clipSec: 9.5,
+  starts: [],
   transitionSec: 0.35,
   lines: [],
   hook: null,
@@ -152,12 +152,14 @@ const HookCard = ({hook, look}: {hook: Hook; look: Look}) => {
 export const ShortVideo = (props: ShortProps) => {
   const {fps} = useVideoConfig();
   useFont(props.captions);
-  const clipFrames = Math.max(1, Math.round(props.clipSec * fps));
+  // from the absolute start of each clip, so rounding never drifts away from the voice
+  const startOf = (i: number) => Math.round((i < props.starts.length ? props.starts[i] : props.durationSec) * fps);
   const transFrames = Math.max(1, Math.round(props.transitionSec * fps));
 
   const series: JSX.Element[] = [];
   props.clips.forEach((clip, i) => {
     const isLast = i === props.clips.length - 1;
+    const clipFrames = Math.max(1, startOf(i + 1) - startOf(i)) + transFrames;
     series.push(
       <TransitionSeries.Sequence
         key={`clip-${i}`}
