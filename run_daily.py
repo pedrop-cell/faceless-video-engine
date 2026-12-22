@@ -270,6 +270,7 @@ def main() -> int:
         out_file = OUT_DIR / f"short_{stamp}.mp4"
         assemble.build_video(clips, part["scenes"], voice_mp3, ass_file, config, workdir, out_file,
                              music_mood=plan.get("music_mood"), words=words, hook=hook)
+        assemble.level(out_file)
         log(f"    saved: {out_file}")
 
         url = None

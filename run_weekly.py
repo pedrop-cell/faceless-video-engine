@@ -234,11 +234,14 @@ def main() -> int:
         log("[LONG] 2/6 Building segments...")
         # a countdown numbers its items on screen; one continuous story only names its chapters
         numbered = plan.get("format", "lista") == "lista"
-        parts = [("intro", plan["intro"], "Intro", plan["thumbnail_text"])]
+        opening, ending, heading = (("Abertura", "Encerramento", "Capítulos:")
+                                    if "portug" in str(config.get("language") or "").lower()
+                                    else ("Intro", "Outro", "Chapters:"))
+        parts = [("intro", plan["intro"], opening, plan["thumbnail_text"])]
         for i, item in enumerate(plan["items"]):
             label = f"#{n - i} {item['name']}" if numbered else item["name"]
             parts.append((f"item_{n - i}", item, label, label))
-        parts.append(("outro", plan["outro"], "Outro", None))
+        parts.append(("outro", plan["outro"], ending, None))
 
         # all the voices first: they say how long the video is before any picture is fetched
         log(f"    recording {len(parts)} parts")
@@ -279,10 +282,11 @@ def main() -> int:
         log("[LONG] 3/6 Stitching + music bed...")
         out_file = OUT_DIR / f"long_{stamp}.mp4"
         _concat_with_music(segments, cfg, workdir, out_file, plan.get("music_mood"))
+        assemble.level(out_file)
         log(f"    saved: {out_file} ({_fmt_chapter(_probe(out_file))})")
 
-        text = plan["description"].split("\n\nChapters:\n")[0].rstrip()  # a rebuild may shift them
-        plan["description"] = text + "\n\nChapters:\n" + "\n".join(chapters)
+        text = plan["description"].split(f"\n\n{heading}\n")[0].rstrip()  # a rebuild may shift them
+        plan["description"] = text + f"\n\n{heading}\n" + "\n".join(chapters)
         archive_images.add_credits(plan, [workdir / name for name, *_ in parts])
         (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
