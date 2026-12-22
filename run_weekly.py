@@ -77,19 +77,24 @@ def _find_resumable(wanted: dict | None = None) -> Path | None:
     return max(candidates)[2]
 
 
-def _record_segment(name: str, script: str, cfg: dict, workdir: Path) -> dict:
-    """The voice of one segment: {"dir", "words", "seconds"}."""
-    seg_dir = workdir / name
-    seg_dir.mkdir(parents=True, exist_ok=True)
-    voice = seg_dir / "voice.mp3"
-    before = voice.stat().st_mtime_ns if voice.exists() else 0
-    words = tts.make_voiceover(script, cfg, voice, narrator=workdir / "narrator.txt")
-    if voice.stat().st_mtime_ns != before:
-        (seg_dir / f"{name}.mp4").unlink(missing_ok=True)  # built with another narration
-    return {"dir": seg_dir, "words": words, "seconds": _probe(voice) + 0.6}  # the tail build_video leaves
+def _record(parts: list, cfg: dict, workdir: Path) -> list:
+    """The voice of each segment, from [(name, script)]: [{"dir", "words", "seconds"}]."""
+    voices = [workdir / name / "voice.mp3" for name, _ in parts]
+    before = []
+    for voice in voices:
+        voice.parent.mkdir(parents=True, exist_ok=True)
+        before.append(voice.stat().st_mtime_ns if voice.exists() else 0)
+    words = tts.make_voiceovers([(script, voice) for (_, script), voice in zip(parts, voices)], cfg,
+                                narrator=workdir / "narrator.txt")
+    out = []
+    for (name, _), voice, old, spoken in zip(parts, voices, before, words):
+        if voice.stat().st_mtime_ns != old:
+            (voice.parent / f"{name}.mp4").unlink(missing_ok=True)  # built with another narration
+        out.append({"dir": voice.parent, "words": spoken, "seconds": _probe(voice) + 0.6})  # the tail build_video leaves
+    return out
 
 
-def _build_segment(name: str, part: dict, article: str, hook: str | None, cfg: dict) -> Path:
+def _build_segment(name: str, part: dict, hook: str | None, cfg: dict, shown: set) -> Path:
     """One segment = one mini video through the normal engine, no music."""
     seg_dir = part["dir"]
     seg_out = seg_dir / f"{name}.mp4"
@@ -101,7 +106,8 @@ def _build_segment(name: str, part: dict, article: str, hook: str | None, cfg: d
             pass
     ass_file = seg_dir / "subs.ass"
     captions.build_ass(part["words"], cfg, ass_file, hook=hook)
-    clips = visuals.fetch_clips(part["shots"], part["scenes"], cfg, seg_dir, about=part["about"], article=article)
+    clips = visuals.fetch_clips(part["shots"], part["scenes"], cfg, seg_dir, about=part["about"],
+                                article=part["article"], shown=shown)
     # sonic logo plays once, under the intro's hook — not on every segment
     assemble.build_video(clips, part["scenes"], seg_dir / "voice.mp3", ass_file, cfg, seg_dir, seg_out,
                          with_music=False, with_logo=(name == "intro"),
@@ -193,6 +199,8 @@ def main() -> int:
                         help="build here and keep the files, so a later run redoes only what is missing")
     parser.add_argument("--voice-only", action="store_true",
                         help="only record the narration and write its length to --result-file")
+    parser.add_argument("--pictures-only", action="store_true",
+                        help="stop after choosing the picture of each scene and list them in --result-file")
     args = parser.parse_args()
 
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
@@ -233,11 +241,10 @@ def main() -> int:
         parts.append(("outro", plan["outro"], "Outro", None))
 
         # all the voices first: they say how long the video is before any picture is fetched
-        voices = []
-        for name, part, label, _ in parts:
-            log(f"    recording: {label}")
-            voices.append(_record_segment(name, part["script"], tts.with_rate_shift(cfg, plan), workdir))
-            voices[-1]["about"] = part.get("name") or plan["theme"]
+        log(f"    recording {len(parts)} parts")
+        voices = _record([(name, part["script"]) for name, part, *_ in parts], tts.with_rate_shift(cfg, plan), workdir)
+        for (_, part, *_), voice in zip(parts, voices):
+            voice.update(about=part.get("name") or plan["theme"], article=part.get("wiki", ""))
         if args.voice_only:
             Path(args.result_file).write_text(
                 json.dumps({"seconds": sum(v["seconds"] for v in voices)}), encoding="utf-8")
@@ -245,9 +252,24 @@ def main() -> int:
         log("    choosing what each scene shows")
         scenes.plan(voices, plan["title"], cfg)
 
+        def elsewhere(voice: dict) -> set:
+            return visuals.shown_in([v["dir"] for v in voices if v is not voice])
+
+        # the opening borrows from the stories it announces, so they choose first
+        for voice in voices[1:] + voices[:1]:
+            visuals.pick(voice["shots"], voice["scenes"], cfg, voice["dir"], about=voice["about"],
+                         article=voice["article"], shown=elsewhere(voice))
+        if args.pictures_only:
+            listed, cursor = [], 0.0
+            for (name, *_), voice in zip(parts, voices):
+                listed += visuals.timeline(voice["dir"], voice["scenes"], name, cursor)
+                cursor += voice["seconds"]
+            Path(args.result_file).write_text(json.dumps({"scenes": listed}), encoding="utf-8")
+            return 0
+
         segments, chapters, shown, cursor = [], [], [], 0.0
-        for (name, part, chapter_label, hook), voice in zip(parts, voices):
-            seg = _build_segment(name, voice, part.get("wiki", ""), hook, cfg)
+        for (name, _, chapter_label, hook), voice in zip(parts, voices):
+            seg = _build_segment(name, voice, hook, cfg, elsewhere(voice))
             chapters.append(f"{_fmt_chapter(cursor)} {chapter_label}")
             shown += visuals.timeline(voice["dir"], voice["scenes"], name, cursor)
             cursor += _probe(seg)

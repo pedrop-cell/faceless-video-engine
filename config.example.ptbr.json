@@ -50,7 +50,7 @@
     "seconds_per_clip": 5
   },
   "tts": {
-    "_comment": "Qualquer voz neural do Edge serve; rode 'edge-tts --list-voices' e procure por pt-BR. Alternativas: pt-BR-FranciscaNeural, pt-BR-ThalitaMultilingualNeural.",
+    "_comment": "Qualquer voz neural do Edge serve; rode 'edge-tts --list-voices' e procure por pt-BR. Alternativa: pt-BR-FranciscaNeural. Evite as vozes Multilingual: elas passam para o inglês em frases com nomes estrangeiros.",
     "voice": "pt-BR-AntonioNeural",
     "rate": "+8%",
     "dynamic": true

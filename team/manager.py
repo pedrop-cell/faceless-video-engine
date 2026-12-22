@@ -17,22 +17,30 @@ from datetime import datetime
 
 from src import llm, longform_gen, music, remotion_render, script_gen, upload
 
-from . import creation, fixer, guard, repair, research, review, writer
+from . import creation, fixer, guard, quality, repair, research, review, writer
 from .common import load_config, log_error
 from .store import Store
 
 MAX_SCRIPT_ROUNDS = 3  # rewrites after the first draft
 MAX_TIMINGS = 3        # recordings while the script is brought to the wanted length
 MAX_RATE_SHIFT = 12    # percent the voice may change its speed and still sound natural
+MAX_PICTURES = 3       # times Edição may send pictures back before the video is built
+MAX_RETURNS = 2        # times Qualidade may send the video back to the teams before it reaches the person
 MAX_REPAIRS = 3        # times a finished video goes back to have its defects fixed
 
 TEAMS = {
     "gestor": "Gestor",
     "pesquisa": "Pesquisa",
-    "criacao": "Criação",
-    "revisao": "Revisão",
+    "roteiro": "Roteiro",
+    "revisao": "Revisão de texto",
+    "video": "Vídeo",
+    "edicao": "Edição",
+    "qualidade": "Qualidade",
     "codigo": "Código",
 }
+
+
+PRODUCTION = ("roteiro", "revisao", "video", "edicao", "qualidade")  # one of them works at a time on a video
 
 
 def _points(items: list) -> str:
@@ -266,9 +274,8 @@ class Manager:
         finally:
             self._cancel.pop(video_id, None)
             self.store.update_video(video_id, data={"progress": None})
-            for team in ("pesquisa", "criacao", "revisao"):
-                if team != "pesquisa" or "apurar" in self.busy.get(team, ""):
-                    self.busy.pop(team, None)
+            for team in PRODUCTION:
+                self.busy.pop(team, None)
 
     def _advance(self, video_id: int, cancelled: threading.Event) -> None:
         config = load_config()
@@ -276,7 +283,7 @@ class Manager:
         def step(team: str, name: str, task: str) -> dict:
             if cancelled.is_set():
                 raise creation.Cancelled()
-            for other in ("criacao", "revisao"):
+            for other in PRODUCTION:
                 self.busy.pop(other, None)
             self.store.update_video(video_id, step=name)
             self._delegate(team, task, video_id)
@@ -290,23 +297,21 @@ class Manager:
         title = video["topic"]
 
         if "dossier" not in video["data"]:
-            step("pesquisa", "apuracao", f"apurar os fatos de \"{title}\"")
+            step("roteiro", "apuracao", f"apurar os fatos de \"{title}\"")
             facts = research.dossier(title, video["data"].get("angle", ""), video["kind"], config)
-            if self.busy.get("pesquisa", "").startswith("apurar"):
-                self.busy.pop("pesquisa")
             video = save(dossier=facts)
-            self.store.event("pesquisa", f"{len(facts['links'])} fontes reunidas"
+            self.store.event("roteiro", f"{len(facts['links'])} fontes reunidas"
                              if facts["text"] else "Nenhuma fonte respondeu para este tema",
                              "ok" if facts["text"] else "aviso", video_id)
 
         if not video["data"].get("plan"):
-            video = step("criacao", "roteiro", f"escrever o roteiro de \"{title}\"")
-            plan = writer.write_plan(video, config)
+            video = step("roteiro", "roteiro", f"escrever o roteiro de \"{title}\"")
+            plan = writer.write_plan(video, config, self.store.get("lessons", []))
             video = save(plan=plan, script_review=None, script_rounds=0)
             self.store.update_video(video_id, title=plan["title"])
 
         if video["data"].get("feedback"):
-            video = step("criacao", "roteiro", "refazer o roteiro com o seu pedido")
+            video = step("roteiro", "roteiro", "refazer o roteiro com o seu pedido")
             wish = {"problem": "Pedido do dono do canal: " + video["data"]["feedback"]}
             plan = writer.rewrite(video["data"]["plan"], config, [wish], video["data"]["dossier"]["text"])
             video = save(plan=plan, feedback=None, script_review=None, script_rounds=0, seconds=None)
@@ -326,14 +331,14 @@ class Manager:
             if not todo or rounds >= MAX_SCRIPT_ROUNDS:
                 video = save(script_review=verdict)
                 break
-            video = step("criacao", "roteiro", f"corrigir {_points(todo)} do roteiro")
+            video = step("roteiro", "roteiro", f"corrigir {_points(todo)} do roteiro")
             old = video["data"]["plan"]
             try:
                 plan = writer.rewrite(old, config, todo, video["data"]["dossier"]["text"])
             except llm.DailyLimit:
                 raise
             except Exception:  # the script before the correction is still good to use
-                self.store.event("criacao", f"A correção do roteiro não respondeu: {log_error('rewrite')}", "aviso", video_id)
+                self.store.event("roteiro", f"A correção do roteiro não respondeu: {log_error('rewrite')}", "aviso", video_id)
                 plan = old
             if plan == old:  # no usable rewrite came back
                 video = save(script_review=verdict)
@@ -344,6 +349,7 @@ class Manager:
         self.store.update_video(video_id, title=video["data"]["plan"]["title"])
 
         if not video["data"].get("seconds"):
+            video = self._gate_script(video_id, config, step, save)
             before = video["data"]["plan"]
             video = self._fit_time(video_id, config, cancelled, step, save)
             if writer.changed(before, video["data"]["plan"]):  # new sentences came in after the review
@@ -352,17 +358,101 @@ class Manager:
                 self._tell(verdict, "roteiro ajustado ao tempo", video_id)
                 wrong = [p for p in verdict["problems"] if p["severity"] == "grave"]
                 if wrong:
-                    step("criacao", "roteiro", f"corrigir {_points(wrong)} do roteiro")
+                    step("roteiro", "roteiro", f"corrigir {_points(wrong)} do roteiro")
                     plan = writer.rewrite(video["data"]["plan"], config, wrong, video["data"]["dossier"]["text"])
                     video = save(plan=plan)
                     verdict = review.review_script(video, config)
                 video = save(script_review=verdict)
 
+        while True:
+            video = self._build(video_id, config, cancelled, step, save)
+            if video["data"].get("quality") or not self._send_back(video_id, config, cancelled, step, save):
+                break
+        creation.clear_work(video_id)
+        self._drop_unfixed(video_id)
+
+        self.store.update_video(video_id, status="waiting", step="")
+        self.store.event("gestor", "Pronto para você assistir e decidir", "ok", video_id)
+
+    def _rewrite(self, video: dict, config: dict, problems: list) -> dict:
+        """The corrected script, or the same one when the correction does not answer."""
+        plan = video["data"]["plan"]
+        try:
+            return writer.rewrite(plan, config, problems, video["data"]["dossier"]["text"])
+        except llm.DailyLimit:
+            raise
+        except Exception:
+            self.store.event("roteiro", f"A correção do roteiro não respondeu: {log_error('rewrite')}", "aviso", video["id"])
+            return plan
+
+    def _gate_script(self, video_id: int, config: dict, step, save) -> dict:
+        """Qualidade reads the script before it is recorded: what the voice says wrong costs a new
+        recording, new pictures and a new video."""
+        video = step("qualidade", "qualidade_roteiro", "liberar o roteiro para a gravação")
+        for _ in range(MAX_RETURNS):
+            bad = quality.check_script(video)
+            if not bad:
+                self.store.event("qualidade", "Roteiro liberado", "ok", video_id)
+                break
+            quality.learn(self.store, bad)
+            self.store.event("qualidade", f"Roteiro devolvido à equipe de Roteiro: {bad[0]['problem']}", "aviso", video_id)
+            video = step("roteiro", "roteiro", f"consertar {_points(bad)} que a Qualidade devolveu")
+            plan = self._rewrite(video, config, bad)
+            video = save(plan=plan)
+            self.store.update_video(video_id, title=plan["title"])
+        return video
+
+    def _send_back(self, video_id: int, config: dict, cancelled: threading.Event, step, save) -> bool:
+        """The last gate. True when a team has something to redo, and the video goes through again."""
+        video = step("qualidade", "qualidade", "conferir o vídeo inteiro antes de liberar")
+        verdict = quality.check_video(video, config)
+        data = video["data"]
+        returns, earlier = data.get("returns", 0), data.get("returned", [])
+        fixes = data.get("fixes", []) + [{**p, "where": "qualidade"} for p in quality.solved(earlier, verdict["problems"])]
+        # the script is only reopened once: it means a new voice and new pictures
+        text = [p for p in verdict["problems"] if p["team"] == "roteiro" and p["severity"] == "grave" and not p.get("tried")] if not returns else []
+        scenes = [p for p in verdict["problems"] if p["team"] == "video" and p.get("action")]
+        if returns >= MAX_RETURNS or not (text or scenes):
+            save(quality=verdict, fixes=fixes, returned=None)
+            self.store.event("qualidade", "Vídeo liberado" if verdict["passed"] else
+                             f"Vídeo entregue com {_points(verdict['problems'])} que as equipes não conseguiram resolver",
+                             "ok" if verdict["passed"] else "aviso", video_id)
+            return False
+        again = dict(returns=returns + 1, returned=text + scenes, fixes=fixes, video_review=None,
+                     repairs=MAX_REPAIRS)  # Edição had its rounds: now it only checks what comes back
+        quality.learn(self.store, text)
+        for team, bad in (("roteiro", text), ("video", scenes)):
+            if bad:
+                self.store.event("qualidade", f"Devolvido à equipe de {TEAMS[team]}: {bad[0]['problem']}"
+                                 + (f" E mais {len(bad) - 1}." if len(bad) > 1 else ""), "aviso", video_id)
+        if text:
+            video = step("roteiro", "roteiro", f"consertar {_points(text)} que a Qualidade devolveu")
+            plan = self._rewrite(video, config, text)
+            if writer.changed(data["plan"], plan):
+                save(**again, plan=plan, seconds=None, storyboard=None, file=None, repairing=None)
+                self.store.update_video(video_id, title=plan["title"])
+                self._fit_time(video_id, config, cancelled, step, save)
+                return True  # the scenes sent back belong to the old narration
+            again["plan"] = plan  # only the title changed
+            self.store.update_video(video_id, title=plan["title"])
+        if scenes:
+            step("video", "montagem", f"consertar {_points(scenes)} que a Qualidade devolveu")
+            creation.repair(video, scenes, give_up=returns == MAX_RETURNS - 1)
+            again["repairing"] = data["video_review"]
+        save(**again)
+        return True
+
+    def _build(self, video_id: int, config: dict, cancelled: threading.Event, step, save) -> dict:
+        """Pictures, editing and the review of the finished file, until Edição is satisfied."""
+        video = self.store.video(video_id)
+        if not video["data"].get("storyboard"):
+            video = self._choose_pictures(video_id, config, cancelled, step, save)
+
         while not video["data"].get("video_review"):
             repairing = video["data"].get("repairing")  # the verdict that sent it back
             if repairing or not video["data"].get("file"):
-                video = step("criacao", "montagem", "trocar as partes com defeito e montar de novo" if repairing
-                             else "buscar imagens e montar o vídeo")
+                video = step("video", "montagem", "trocar as partes com defeito e montar de novo" if repairing
+                             else "montar o vídeo com as imagens aprovadas")
                 try:
                     result = creation.produce(video, lambda ln: self._progress(video_id, ln), cancelled)
                 except creation.BuildFailed as e:
@@ -375,23 +465,19 @@ class Manager:
                         p for p in video["data"].get("fixes", []) if p["where"] == "roteiro"])
                     break
                 video = save(repairing=None, progress=None, **result)
-            video = step("revisao", "revisao_video", "assistir ao vídeo e procurar defeitos")
+            video = step("edicao", "revisao_video", "assistir ao vídeo e procurar defeitos")
             verdict = review.review_video(video, config)
-            self._tell(verdict, "vídeo", video_id)
+            self._tell(verdict, "vídeo", video_id, "edicao")
             repairs = video["data"].get("repairs", 0)
             todo = [p for p in self._worth_fixing(verdict["problems"], repairs) if p.get("action")]
             if not todo or repairs >= MAX_REPAIRS:
                 video = save(video_review=verdict)
                 break
-            video = step("criacao", "montagem", f"corrigir {_points(todo)} do vídeo")
+            video = step("video", "montagem", f"corrigir {_points(todo)} do vídeo")
             rebuild = creation.repair(video, todo)
             video = save(repairs=repairs + 1, repairing=verdict if rebuild else None,
                          fixes=video["data"].get("fixes", []) + [{**p, "where": "vídeo"} for p in todo])
-        creation.clear_work(video_id)
-        self._drop_unfixed(video_id)
-
-        self.store.update_video(video_id, status="waiting", step="")
-        self.store.event("gestor", "Pronto para você assistir e decidir", "ok", video_id)
+        return video
 
     def _fit_time(self, video_id: int, config: dict, cancelled: threading.Event, step, save) -> dict:
         """Record the narration and correct the script until it lasts what the person asked,
@@ -399,7 +485,7 @@ class Manager:
         speaking slightly faster or slower."""
         attempt = 0
         while True:
-            video = step("criacao", "montagem", "gravar a voz e conferir o tempo")
+            video = step("video", "voz", "gravar a voz e conferir o tempo")
             plan, kind = video["data"]["plan"], video["kind"]
             seconds = creation.record(video, lambda ln: self._progress(video_id, ln), cancelled)
             wanted = writer.wanted_seconds(kind, config)
@@ -411,21 +497,44 @@ class Manager:
             attempt += 1
             new = plan
             if attempt < MAX_TIMINGS:
-                step("criacao", "montagem", f"ajustar o roteiro ao tempo ({clock} pedidos)")
+                step("roteiro", "roteiro", f"ajustar o roteiro ao tempo ({clock} pedidos)")
                 new = writer.fit_length(plan, kind, config, video["data"]["dossier"]["text"])
             if new == plan:
                 shift = round(100 * (seconds / wanted - 1))
                 new = {**plan, "rate_shift": max(-MAX_RATE_SHIFT, min(MAX_RATE_SHIFT, shift))}
             video = save(plan=new)
         good = writer.on_time(seconds, kind, config)
-        self.store.event("criacao", f"Tempo da narração: {clock} pedidos", "ok" if good else "aviso", video_id)
+        self.store.event("video", f"Tempo da narração: {clock} pedidos", "ok" if good else "aviso", video_id)
         return save(seconds=seconds)
+
+    def _choose_pictures(self, video_id: int, config: dict, cancelled: threading.Event, step, save) -> dict:
+        """The picture of every scene, chosen by Vídeo and approved by Edição before anything is built."""
+        video = self.store.video(video_id)
+        for attempt in range(MAX_PICTURES + 1):
+            video = step("video", "imagens", "trocar as imagens recusadas" if attempt else
+                         "escolher uma imagem real para cada cena")
+            video = save(scenes=creation.storyboard(video, lambda ln: self._progress(video_id, ln), cancelled),
+                         progress=None)
+            if attempt == MAX_PICTURES:
+                break
+            step("edicao", "conferir_imagens", "conferir cada imagem antes da montagem")
+            verdict = review.check_pictures(video, config)
+            bad = [p for p in verdict["problems"] if p.get("action") == "cena"]
+            scenes = sorted({n for p in bad for n in p["scenes"]})
+            self.store.event("edicao", f"{len(scenes)} de {len(video['data']['scenes'])} imagens recusadas" if bad
+                             else verdict["notes"][0] if verdict["notes"] else "Todas as imagens aprovadas",
+                             "aviso" if bad or verdict["notes"] else "ok", video_id)
+            if not bad:
+                break
+            # nothing better was found twice: the approved picture beside it says more than a wrong one
+            creation.repair(video, bad, give_up=attempt == MAX_PICTURES - 1)
+        return save(storyboard=True)
 
     def _drop_unfixed(self, video_id: int) -> None:
         """Leave in "fixes" only what the last review no longer complains about."""
         data = self.store.video(video_id)["data"]
         left = {"roteiro": (data.get("script_review") or {}).get("problems", []),
-                "vídeo": data["video_review"]["problems"]}
+                "vídeo": data["video_review"]["problems"], "qualidade": (data.get("quality") or {}).get("problems", [])}
 
         def same(a: dict, b: dict) -> bool:
             return bool(set(a.get("scenes", [])) & set(b.get("scenes", []))) \
@@ -438,9 +547,9 @@ class Manager:
         """Everything the first time; after that, details are not worth another round."""
         return [p for p in problems if rounds == 0 or p["severity"] != "leve"]
 
-    def _tell(self, verdict: dict, what: str, video_id: int) -> None:
+    def _tell(self, verdict: dict, what: str, video_id: int, team: str = "revisao") -> None:
         n = len(verdict["problems"])
-        self.store.event("revisao", f"Nota {verdict['score']:g} para o {what}, "
+        self.store.event(team, f"Nota {verdict['score']:g} para o {what}, "
                          + (f"{n} {'ponto' if n == 1 else 'pontos'} a melhorar" if n else "sem erros"),
                          "ok" if verdict["passed"] else "aviso", video_id)
 
@@ -513,7 +622,8 @@ class Manager:
         creation.clear_work(video_id)
         self.store.update_video(video_id, error="", data=dict.fromkeys((
             "dossier", "plan", "script_review", "script_rounds", "fixes", "feedback", "seconds", "file", "scenes",
-            "video_review", "repairing", "repairs", "thumb_custom", "reserve_voice")))
+            "video_review", "repairing", "repairs", "thumb_custom", "reserve_voice", "storyboard",
+            "quality", "returns", "returned")))
         self.store.event("gestor", "Você pediu para refazer do zero", video_id=video_id)
         return True
 
@@ -522,7 +632,8 @@ class Manager:
         if not self.store.move_video(video_id, ("waiting", "approved", "failed", "cancelled", "rejected"), "queued"):
             return False
         creation.clear_work(video_id)
-        reset = {"file": None, "video_review": None, "repairing": None, "repairs": 0, "seconds": None}
+        reset = {"file": None, "video_review": None, "repairing": None, "repairs": 0, "seconds": None, "storyboard": None,
+                 "quality": None, "returns": 0, "returned": None}
         if wish:
             reset.update(feedback=wish, fixes=None)
         else:

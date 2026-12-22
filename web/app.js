@@ -16,11 +16,15 @@ const STATUS = {
   rejected: ["Descartado", "soft"], failed: ["Parou com erro", "bad"], cancelled: ["Cancelado", "soft"],
 };
 const STEPS = [["apuracao", "Apurar fatos"], ["roteiro", "Escrever roteiro"], ["revisao_roteiro", "Revisar roteiro"],
-  ["montagem", "Montar vídeo"], ["revisao_video", "Revisar vídeo"]];
+  ["qualidade_roteiro", "Liberar roteiro"], ["voz", "Gravar voz"], ["imagens", "Escolher imagens"], ["conferir_imagens", "Conferir imagens"],
+  ["montagem", "Montar vídeo"], ["revisao_video", "Revisar vídeo"], ["qualidade", "Controle de qualidade"]];
 const JOBS = {
-  pesquisa: "Procura o que está em alta no nicho e apura os fatos.",
-  criacao: "Escreve o roteiro como gente fala e monta o vídeo.",
-  revisao: "Procura erros no roteiro e no vídeo pronto.",
+  pesquisa: "Procura os temas que estão em alta no nicho.",
+  roteiro: "Apura os fatos e escreve o roteiro como gente fala.",
+  revisao: "Confere os fatos e o português do roteiro.",
+  video: "Grava a voz, busca as imagens e monta o vídeo.",
+  edicao: "Aprova cada imagem antes da montagem e revisa o vídeo pronto.",
+  qualidade: "Barra o que não está bom e devolve para a equipe responsável consertar.",
   codigo: "Procura bugs no programa, nos registros e no computador.",
 };
 const SEVERITY = { grave: ["Grave", "bad"], medio: ["Médio", "wait"], leve: ["Leve", "soft"] };
@@ -175,7 +179,8 @@ function codigo() {
 function ajustes() {
   const c = S.config, s = S.settings, y = S.youtube;
   const num = (name, label, value, min, max, hint = "") => `<label class="field">${label}<input type="number" name="${name}" value="${esc(value)}" min="${min}" max="${max}" required>${hint ? `<small>${hint}</small>` : ""}</label>`;
-  const voices = { "pt-BR-AntonioNeural": "Antônio", "pt-BR-FranciscaNeural": "Francisca", "pt-BR-ThalitaMultilingualNeural": "Thalita" };
+  const voices = { "pt-BR-AntonioNeural": "Antônio", "pt-BR-FranciscaNeural": "Francisca" };
+  if (/Thalita/.test(c.voice)) c.voice = "pt-BR-FranciscaNeural"; // she reads foreign names in English
   if (c.voice && !voices[c.voice]) voices[c.voice] = c.voice;
   const volumes = { 0: "Sem trilha", 0.06: "Baixo", 0.12: "Médio", 0.2: "Alto" };
   if (!(+c.music_volume in volumes)) volumes[+c.music_volume] = `Atual (${grade(c.music_volume)})`;
@@ -186,6 +191,8 @@ function ajustes() {
       <small>Escreve, pesquisa e revisa. Crie em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</small></label>
     <label class="field">Pixabay<input name="pixabay" type="password" autocomplete="off" placeholder="${S.keys.pixabay ? "Já configurada. Cole outra para trocar." : "Recomendada"}">
       <small>Soma milhões de fotos atuais aos vídeos. Crie a conta grátis e copie a chave em <a href="https://pixabay.com/api/docs/" target="_blank" rel="noopener">pixabay.com/api/docs</a>.</small></label>
+    <label class="field">E-mail de contato para a Wikipédia<input name="wikimedia" type="email" autocomplete="off" placeholder="${S.keys.wikimedia ? "Já informado. Escreva outro para trocar." : "Opcional"}">
+      <small>A Wikipédia é a principal fonte de imagens. Ela atende 20 vezes mais rápido quem informa um contato. O e-mail é enviado só à Wikipédia, junto com cada busca. Sem ele tudo funciona, mais devagar.</small></label>
     <label class="field">YouTube Data API<input name="youtube_api" type="password" autocomplete="off" placeholder="${S.keys.youtube_api ? "Já configurada. Cole outra para trocar." : "Opcional"}">
       <small>Deixa a Pesquisa ver os vídeos do nicho que mais crescem. Crie em <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">console.cloud.google.com</a>, com a YouTube Data API v3 ativada.</small></label>
     <div><button class="main">Salvar chaves</button></div></fieldset></form>
@@ -255,7 +262,7 @@ function problemList(title, review) {
 
 function fixList(fixes) {
   return fixes?.length ? `<h2>Corrigido pela equipe: ${fixes.length}</h2><details data-key="fixes"><summary>Ver o que mudou</summary><ul class="problems">${fixes.map((f) =>
-    `<li><b class="ok">${f.where === "roteiro" ? "Roteiro" : "Vídeo"}.</b> ${esc(f.problem)}</li>`).join("")}</ul></details>` : "";
+    `<li><b class="ok">${{ roteiro: "Roteiro", qualidade: "Qualidade" }[f.where] || "Vídeo"}.</b> ${esc(f.problem)}</li>`).join("")}</ul></details>` : "";
 }
 
 async function openVideo(id) {
@@ -281,7 +288,7 @@ async function openVideo(id) {
       ${v.status === "working" ? steps(v) : ""}<div class="row" style="margin-top:14px">${buttons}${v.has_file ? b("folder", "Abrir pasta") : ""}
       ${v.url ? `<a class="button" href="${link(v.url)}" target="_blank" rel="noopener">Ver no YouTube</a>` : ""}</div></div>
     <div>${canRevise ? `<form id="revise"><label class="field">Pedir mudanças<textarea name="wish" required placeholder="Ex.: o começo está lento, conte a história do ponto de vista do soldado"></textarea></label><div><button>Refazer com esse pedido</button></div></form>` : ""}
-      ${fixList(v.fixes)}${problemList("Vídeo", v.video_review)}${problemList("Roteiro", v.script_review)}
+      ${fixList(v.fixes)}${problemList("Qualidade", v.quality)}${problemList("Vídeo", v.video_review)}${problemList("Roteiro", v.script_review)}
       ${v.script ? `<details><summary>Roteiro completo</summary><p class="script">${esc(v.script)}</p></details>
       <details><summary>Descrição e tags</summary><p class="script">${esc(v.description)}</p><p class="soft small">${v.tags.map(esc).join(", ")}</p></details>` : ""}
       ${v.links.length ? `<details><summary>Fontes dos fatos</summary><div class="links">${v.links.map((l) => `<a href="${link(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>`).join("")}</div></details>` : ""}
@@ -366,7 +373,7 @@ document.addEventListener("submit", async (e) => {
     if (await post("uninstall", data)) document.body.innerHTML = `<main style="grid-column:1/-1"><h1>Apagando o Canal Dark</h1><p>Pode fechar esta janela. Um aviso aparece quando terminar.</p></main>`;
     else gone = false;
   }
-  if (form.id === "revise" && await post(`videos/${detail.id}/revise`, data, "A Criação vai refazer com o seu pedido")) $("#detail").close();
+  if (form.id === "revise" && await post(`videos/${detail.id}/revise`, data, "A equipe de Roteiro vai refazer com o seu pedido")) $("#detail").close();
 });
 
 document.addEventListener("input", (e) => { if ($("#view").contains(e.target)) $("#view").dataset.dirty = "1"; });

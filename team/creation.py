@@ -1,4 +1,4 @@
-"""Equipe de Criação, the building half: turns an approved script into the finished video."""
+"""Equipe de Vídeo: turns an approved script into voice, pictures and the finished video."""
 import json
 import re
 import shutil
@@ -35,19 +35,20 @@ def clear_work(video_id: int) -> None:
     shutil.rmtree(work_dir(video_id), ignore_errors=True)
 
 
-def repair(video: dict, problems: list) -> bool:
+def repair(video: dict, problems: list, give_up: bool = False) -> bool:
     """Undo the parts of a finished video that the review complained about, so the next
-    produce() makes only those again. Returns False when the file itself was fixed."""
+    produce() makes only those again. Returns False when the file itself was fixed.
+    give_up: do not look for other pictures, stay on the ones beside the bad scenes."""
     work, scenes = work_dir(video["id"]), video["data"].get("scenes") or []
     rebuild = False
     for p in problems:
         if p["action"] == "cena":
             for number in p["scenes"]:
                 scene = scenes[number]
-                visuals.redo_scene(work / scene["part"], scene["index"], p.get("search", ""))
+                visuals.redo_scene(work / scene["part"], scene["index"], p.get("search", ""), give_up)
         elif p["action"] == "voz":
             for number in p["scenes"]:
-                for name in ("words.json", "scenes.json", "direction.json"):  # the clips were cut for the old voice
+                for name in ("words.json", "plain.json", "scenes.json", "direction.json"):  # the clips were cut for the old voice
                     (work / scenes[number]["part"] / name).unlink(missing_ok=True)
         elif p["action"] == "tudo":
             clear_work(video["id"])
@@ -76,6 +77,11 @@ def record(video: dict, on_line, cancelled: threading.Event) -> float:
     """Only the narration. Returns how many seconds the video will last. The recording is
     kept, so produce() does not make it again."""
     return _engine(video, on_line, cancelled, "--voice-only")["seconds"]
+
+
+def storyboard(video: dict, on_line, cancelled: threading.Event) -> list:
+    """Choose the picture of every scene, before building anything. Returns the scenes."""
+    return _engine(video, on_line, cancelled, "--pictures-only")["scenes"]
 
 
 def produce(video: dict, on_line, cancelled: threading.Event) -> dict:

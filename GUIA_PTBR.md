@@ -10,6 +10,22 @@ no YouTube Studio antes de publicar.
    `git clone https://github.com/pedrop-cell/faceless-video-engine`.
 2. Dê dois cliques em **`INSTALAR.bat`** dentro da pasta.
 
+Prefira o `git clone`: só assim o botão **Atualizar agora** do app funciona depois. Numa instalação
+limpa, abra o PowerShell e rode, uma linha de cada vez:
+
+```powershell
+winget install Git.Git
+```
+
+Feche e abra o PowerShell, e continue:
+
+```powershell
+cd $HOME
+git clone https://github.com/pedrop-cell/faceless-video-engine
+cd faceless-video-engine
+.\INSTALAR.bat
+```
+
 Ele instala Python, ffmpeg e Node.js se faltarem, instala as bibliotecas, pede a chave do
 Gemini, cria o `config.json` do canal e, se você quiser, já abre o app. Pode rodar
 de novo a qualquer momento: ele pula o que já estiver pronto. Depois, siga só o passo 5
@@ -22,16 +38,19 @@ Ele roda só no seu computador. Um Gestor recebe os pedidos e passa cada etapa p
 
 | Equipe | O que faz |
 |---|---|
-| **Pesquisa** | A cada 6 horas junta o que está em alta (YouTube, Google Trends, Google Notícias, Wikipedia, datas próximas), sugere temas com nota e link, e aposenta os que passaram de 10 dias. Antes de cada vídeo, decide as partes da história e lê o artigo da Wikipédia de cada uma. |
-| **Criação** | Escreve o roteiro a partir das fontes, grava a voz, ajusta o texto até o vídeo ter a duração de Ajustes, decide o que mostrar em cada frase e monta o vídeo. |
-| **Revisão** | Confere fatos, português e naturalidade do roteiro, que volta para correção até 3 vezes. Depois assiste ao vídeo atrás de tela preta, silêncio, cena sem imagem e imagem errada ou genérica, e manda trocar só as cenas com defeito, também até 3 vezes. |
+| **Pesquisa** | A cada 6 horas junta o que está em alta (YouTube, Google Trends, Google Notícias, Wikipedia, datas próximas), sugere temas com nota e link, e aposenta os que passaram de 10 dias. |
+| **Roteiro** | Antes de cada vídeo, decide as partes da história, lê o artigo da Wikipédia de cada uma e escreve o texto a partir das fontes. Ajusta o texto até o vídeo ter a duração de Ajustes. |
+| **Revisão de texto** | Confere fatos, português e naturalidade do roteiro, que volta para correção até 3 vezes. |
+| **Vídeo** | Grava a voz, busca uma imagem real para cada frase e monta o vídeo. |
+| **Edição** | Olha cada imagem ao lado da fala antes da montagem e recusa as genéricas ou erradas, até 3 vezes. Depois assiste ao vídeo pronto atrás de tela preta, silêncio e defeito de imagem ou legenda, e manda trocar só o que está ruim. |
+| **Qualidade** | Tem duas barreiras: antes da gravação e antes de o vídeo chegar a você. Confere o vídeo inteiro (promessa do título, começo, idioma, imagens reais) e o trabalho de cada equipe. Não conserta nada: devolve para a equipe responsável, até 2 vezes, e confere de novo. O que se repete vira aviso para os próximos roteiros. |
 | **Código** | A cada 12 horas testa o programa, lê os registros de erro e um arquivo de código. Erros que aconteceram de verdade ela corrige sozinha, depois de testar numa cópia, e você pode desfazer na aba Código. |
 
 Como usar:
 
 1. Em **Temas**, escolha um tema sugerido ou escreva o seu.
 2. Acompanhe no **Painel**. Pode fechar a janela: o vídeo em produção continua até terminar.
-3. Em **Vídeos**, assista, leia o relatório da Revisão e aprove, peça mudanças ou descarte.
+3. Em **Vídeos**, assista, leia o relatório das equipes e aprove, peça mudanças ou descarte.
    Nada vai para o YouTube sem a sua aprovação.
 4. Quando confiar no resultado, ligue o **Piloto automático**. Ele produz no ritmo definido em
    Ajustes, para quando há 4 vídeos esperando você, e continua rodando com a janela fechada.
@@ -90,9 +109,15 @@ PEXELS_API_KEY=sua_chave
   Também dá para colar em **Ajustes** no app.
 - Pexels: https://www.pexels.com/api/ (vídeos de banco de imagens; opcional).
 
-As imagens também vêm, sem chave, da Wikipedia, Wikimedia Commons, Openverse, Metropolitan Museum,
-Cleveland Museum e Biblioteca do Congresso dos EUA. A IA olha as opções de cada cena e escolhe a que
-mostra o que está sendo narrado. Quando a licença pede crédito, o autor entra na descrição do vídeo.
+As imagens vêm, sem chave, da Wikipédia e do Wikimedia Commons. O app descobre qual é o assunto exato
+de cada frase (a peça, a pessoa, o lugar) e pega as fotos do artigo e da coleção daquele assunto. Se
+forem poucas, procura também no Openverse, Metropolitan Museum, Art Institute of Chicago, Cleveland
+Museum, Wellcome Collection e Biblioteca do Congresso dos EUA. O Pixabay só entra em cenas de coisas
+comuns, sem nome próprio. Quando a licença pede crédito, o autor entra na descrição do vídeo.
+
+A Wikipédia atende 10 pedidos por minuto de quem não se identifica e bem mais de quem deixa um contato.
+Para acelerar, escreva um e-mail em **Ajustes > E-mail de contato para a Wikipédia**. É opcional, e ele
+é enviado só para a Wikipédia.
 
 ## 4. Configurar o canal
 

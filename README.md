@@ -75,9 +75,10 @@ The parts that matter when nobody is watching:
 ## Desktop app: a team of agents
 
 `python app.py` (or `ABRIR_APP.bat` on Windows) opens a local app, in Portuguese, where a manager
-delegates each step to a team: **research** (trending topics in the niche, with sources),
-**creation** (natural script, then the render), **review** (fact check, language, black frames,
-silence, wrong pictures) and **code** (tests, error logs, bug reports). Finished videos wait for a
+delegates each step to a team: **research** (trending topics in the niche),
+**script** (facts and text), **text review**, **video** (voice, pictures, render), **editing** (approves
+every picture before the render and watches the result), **quality** (last gate: sends each problem back
+to the team that caused it) and **code** (tests, error logs, bug reports). Finished videos wait for a
 person: nothing is uploaded without approval. It wraps the same pipeline as the commands below.
 The code lives in `app.py`, `team/` and `web/`; tests run offline with
 `python -m unittest discover -s tests -t .`

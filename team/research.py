@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from src import llm, longform_gen, script_gen
 
 from . import sources
-from .common import long_minutes
+from .common import long_minutes, promised
 from .store import Store
 
 TOPIC_MAX_AGE_DAYS = 10
@@ -198,7 +198,9 @@ def dossier(topic: str, angle: str, kind: str, config: dict) -> dict:
         first = sources.wikipedia_extracts(topic)
     except Exception:
         first = []
-    minutes, items = long_minutes(config), int(config.get("longform", {}).get("items_count", 8))
+    minutes = long_minutes(config)
+    # "15 descobertas..." asks for 15, whatever the usual size of a list is
+    items = promised(topic) if 3 <= promised(topic) <= 20 else int(config.get("longform", {}).get("items_count", 8))
     plan = llm.generate_json(PLAN_PROMPT.format(
         what=f"vídeo de {minutes} minutos" if long else "Short", niche=config["niche"], topic=topic, angle=angle,
         first="\n\n".join(f"{p['title']}: {p['text'][:700]}" for p in first) or "(nada)",

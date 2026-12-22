@@ -68,12 +68,13 @@ def config_values() -> dict:
 def video_summary(v: dict) -> dict:
     data = v["data"]
     folder = creation.video_dir(v["id"])
-    verdict = data.get("video_review") or data.get("script_review") or {}
+    verdict = data.get("quality") or data.get("video_review") or data.get("script_review") or {}
     return {**{k: v[k] for k in ("id", "kind", "topic", "title", "status", "step", "error", "origin",
                                  "created", "updated")},
             "progress": data.get("progress"), "url": data.get("url"), "score": verdict.get("score"),
             "problems": len((data.get("script_review") or {}).get("problems", []))
-            + len((data.get("video_review") or {}).get("problems", [])),
+            + len((data.get("video_review") or {}).get("problems", [])) if not data.get("quality")
+            else len(data["quality"]["problems"]),
             "duration": (data.get("video_review") or {}).get("duration"),
             "has_file": bool(data.get("file")) and (folder / "video.mp4").exists(),
             "has_thumb": (folder / "thumb.jpg").exists()}
@@ -144,6 +145,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
             sources=store.get("source_status", {}),
             last={name: store.get(f"last_{name}", 0) for name in ("pesquisa", "codigo")},
             keys={"gemini": has_key(), "pixabay": bool(os.getenv("PIXABAY_API_KEY", "").strip()),
+                  "wikimedia": bool(os.getenv("WIKIMEDIA_CONTACT", "").strip()),
                   "youtube_api": bool(os.getenv("YOUTUBE_API_KEY", "").strip())},
             youtube={"secret": upload.CLIENT_SECRET.exists(), "connected": upload.TOKEN_FILE.exists(),
                      "connecting": connecting.locked()})
@@ -221,6 +223,11 @@ def create_app(store: Store, manager: Manager) -> Flask:
                 if field == "gemini":
                     llm.forget_limits()
                     store.set("paused_until", 0)
+        contact = str(data.get("wikimedia") or "").strip()
+        if contact:
+            if not re.fullmatch(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", contact, re.ASCII):
+                raise ValueError("Confira o e-mail de contato.")
+            common.set_env_key("WIKIMEDIA_CONTACT", contact)
         manager.ask("codigo")
         return done(True)
 
@@ -254,6 +261,7 @@ def create_app(store: Store, manager: Manager) -> Flask:
                        description=plan.get("description", ""), tags=plan.get("tags", []),
                        links=(data.get("dossier") or {}).get("links", []), angle=data.get("angle", ""),
                        script_review=data.get("script_review"), video_review=data.get("video_review"),
+                       quality=data.get("quality"),
                        fixes=data.get("fixes", []))
 
     @app.post("/api/videos/<int:video_id>/<action>")
