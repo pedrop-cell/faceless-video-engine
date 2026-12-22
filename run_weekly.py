@@ -172,6 +172,8 @@ def main() -> int:
                         help="skip the AI writing step and build this prepared plan")
     parser.add_argument("--result-file", default=None,
                         help="write a JSON summary of the finished build here (used by the app)")
+    parser.add_argument("--work-dir", default=None,
+                        help="build here and keep the files, so a later run redoes only what is missing")
     args = parser.parse_args()
 
     config = json.loads((ROOT / "config.json").read_text(encoding="utf-8-sig"))
@@ -185,7 +187,7 @@ def main() -> int:
         prepared = None
         if args.plan_file:
             prepared = json.loads(Path(args.plan_file).read_text(encoding="utf-8-sig"))
-        resume_dir = _find_resumable(prepared)
+        resume_dir = None if args.work_dir else _find_resumable(prepared)
         if resume_dir:
             workdir, stamp = resume_dir, resume_dir.name
             plan = json.loads((workdir / "plan.json").read_text(encoding="utf-8-sig"))
@@ -193,7 +195,7 @@ def main() -> int:
             log(f"[LONG] 1/6 Resuming interrupted build {stamp} ({plan['theme']})")
         else:
             stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
-            workdir = ROOT / "work" / stamp
+            workdir = Path(args.work_dir) if args.work_dir else ROOT / "work" / stamp
             workdir.mkdir(parents=True, exist_ok=True)
             log("[LONG] 1/6 Generating countdown plan...")
             plan = prepared or longform_gen.generate_longform_plan(config)
@@ -203,7 +205,7 @@ def main() -> int:
             (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
         log("[LONG] 2/6 Building segments...")
-        segments, chapters, cursor = [], [], 0.0
+        segments, chapters, scenes, cursor = [], [], [], 0.0
         parts = [("intro", plan["intro"], "Intro", plan["thumbnail_text"])]
         for i, item in enumerate(plan["items"]):
             rank = n - i
@@ -217,6 +219,9 @@ def main() -> int:
                                  scene_prompts=part.get("scene_prompts"),
                                  archive_queries=part.get("archive_queries"))
             chapters.append(f"{_fmt_chapter(cursor)} {chapter_label}")
+            words = json.loads((workdir / name / "words.json").read_text(encoding="utf-8"))["words"]
+            scenes += visuals.timeline(workdir / name, words, _probe(seg),
+                                       float(cfg["video"]["transition_seconds"]), name, cursor)
             cursor += _probe(seg)
             segments.append(seg)
             log(f"    segment done: {chapter_label} ({_fmt_chapter(cursor)} total)")
@@ -226,8 +231,8 @@ def main() -> int:
         _concat_with_music(segments, cfg, workdir, out_file, plan.get("music_mood"))
         log(f"    saved: {out_file} ({_fmt_chapter(_probe(out_file))})")
 
-        if "Chapters:" not in plan["description"]:
-            plan["description"] = plan["description"].rstrip() + "\n\nChapters:\n" + "\n".join(chapters)
+        text = plan["description"].split("\n\nChapters:\n")[0].rstrip()  # a rebuild may shift them
+        plan["description"] = text + "\n\nChapters:\n" + "\n".join(chapters)
         archive_images.add_credits(plan, [workdir / name for name, *_ in parts])
         (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
@@ -259,9 +264,9 @@ def main() -> int:
             "file": out_file.name,
             "url": url,
         })
-        write_result(args.result_file, out_file, plan, url, thumb)
+        write_result(args.result_file, out_file, plan, url, thumb, scenes)
         log("[LONG] 6/6 Cleaning up...")
-        cleanup(workdir, out_file, uploaded=url is not None, config=config)
+        cleanup(None if args.work_dir else workdir, out_file, uploaded=url is not None, config=config)
         log("Done (long-form).")
         return 0
     except Exception:

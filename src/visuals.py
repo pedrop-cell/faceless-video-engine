@@ -14,6 +14,7 @@ use the stock chain — a plain generated background is a last resort only:
   6. an image already used in this video, re-animated with a different motion
   7. generated animated gradient
 """
+import json
 import os
 import random
 import shutil
@@ -122,6 +123,54 @@ def cycle(items, n: int) -> list | None:
     return (list(items) * (n // len(items) + 1))[:n]
 
 
+# ---- what each scene shows, kept beside the clips so a repair can touch only some of them
+
+def load_scenes(workdir: Path) -> list:
+    """[{"kind", "query", "term", "shot"} or None, ...], one per scene."""
+    path = workdir / "scenes.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def save_scenes(scenes: list, workdir: Path) -> None:
+    (workdir / "scenes.json").write_text(json.dumps(scenes), encoding="utf-8")
+
+
+def load_fixes(workdir: Path) -> dict:
+    """{"rejected": [picture keys], "queries": {"scene number": new search}}."""
+    path = workdir / "fixes.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"rejected": [], "queries": {}}
+
+
+def redo_scene(workdir: Path, index: int, query: str = "") -> None:
+    """Have the next build look for another picture for this scene."""
+    scenes, fixes = load_scenes(workdir), load_fixes(workdir)
+    scene = scenes[index]
+    if scene:
+        if scene["shot"] and scene["shot"]["key"] not in fixes["rejected"]:
+            fixes["rejected"].append(scene["shot"]["key"])
+        fixes["queries"][str(index)] = query or scene["term"]
+    elif query:  # already sent back for another reason, now with a better idea
+        fixes["queries"][str(index)] = query
+    scenes[index] = None
+    save_scenes(scenes, workdir)
+    (workdir / "fixes.json").write_text(json.dumps(fixes), encoding="utf-8")
+
+
+def timeline(workdir: Path, words: list, seconds: float, transition: float,
+             part: str = "", offset: float = 0.0) -> list:
+    """When each scene is on screen and what is being said meanwhile."""
+    scenes = load_scenes(workdir)
+    step = (seconds - transition) / max(1, len(scenes))
+    out = []
+    for i, scene in enumerate(scenes):
+        start, end = i * step, (i + 1) * step
+        out.append({"part": part, "index": i, "start": round(offset + start, 2), "end": round(offset + end, 2),
+                    "kind": scene["kind"], "query": scene["query"],
+                    "title": (scene["shot"] or {}).get("title", ""),
+                    "text": " ".join(w["word"] for w in words if start <= w["start"] < end)})
+    return out
+
+
 def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: Path,
                 ai_prompts: list | None = None,
                 archive_queries: list | None = None, script: str = "") -> list:
@@ -147,31 +196,49 @@ def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: 
     ai_ratio = float(video_cfg.get("ai_image_ratio", 0.5))
     use_archive = bool(video_cfg.get("archive_images")) and bool(archive_queries)
     w, h, fps = video_cfg["width"], video_cfg["height"], video_cfg["fps"]
-    shots: list = [None] * len(search_terms)
-    if use_archive:
+    # a build that goes back for repairs keeps every scene nobody complained about
+    n = len(search_terms)
+    scenes = load_scenes(workdir)
+    if len(scenes) != n:
+        scenes = [None] * n
+    fixes = load_fixes(workdir)
+    queries = cycle(archive_queries, n) if use_archive else [""] * n
+    queries = [fixes["queries"].get(str(i)) or str(q).strip() for i, q in enumerate(queries)]
+    missing = [i for i in range(n) if not scenes[i] or not (workdir / f"raw_{i}.mp4").exists()]
+    kept = [s for i, s in enumerate(scenes) if i not in missing]
+    shots: list = [None] * n
+    if use_archive and missing:
         from . import archive_images
         try:
-            shots = archive_images.choose(
-                [{"query": str(query).strip(), "stock": term,
-                  "brief": ai_prompts[i] if ai_prompts and i < len(ai_prompts) else ""}
-                 for i, (term, query) in enumerate(zip(search_terms, cycle(archive_queries, len(search_terms))))],
-                script, config, workdir)
+            chosen = archive_images.choose(
+                [{"query": queries[i], "stock": fixes["queries"].get(str(i)) or search_terms[i],
+                  "brief": ai_prompts[i] if ai_prompts and i < len(ai_prompts) else ""} for i in missing],
+                script, config, workdir,
+                avoid=set(fixes["rejected"]) | {s["shot"]["key"] for s in kept if s.get("shot")})
+            for i, shot in zip(missing, chosen):
+                shots[i] = shot
         except Exception as e:
             print(f"  Image banks failed: {e}")
-    seen: list = [s for s in shots if s]  # pictures a scene without one can revisit
+    # pictures a scene without one can revisit
+    seen: list = [{**s["shot"], "image": workdir / s["shot"]["image"]} for s in kept if s.get("shot")]
+    seen += [s for s in shots if s]
     for i, term in enumerate(search_terms):
         out = workdir / f"raw_{i}.mp4"
-        got = False
+        paths.append(out)
+        if i not in missing:
+            continue
+        got = ""  # how the scene got its picture
+        shown = None
         if shots[i]:
             shot = shots[i]
             try:
                 _still_clip(shot, seconds_each, w, h, fps, workdir / f"still_{i}.jpg", out)
+                got = "repetida" if shot["close"] else "arquivo"
+                shown = shot
                 if shot["close"]:
                     print(f"  Reusing an earlier image, now a detail: '{shot['title']}'")
                 else:
-                    print(f"  Archive image: '{archive_queries[i % len(archive_queries)]}'"
-                          f" <- {shot['bank']}: {shot['title']}")
-                got = True
+                    print(f"  Archive image: '{queries[i]}' <- {shot['bank']}: {shot['title']}")
             except Exception as e:
                 print(f"  Archive image failed for '{term}': {e}")
         if not got and ai_ratio > 0 and i % max(1, round(1 / ai_ratio)) == 0:
@@ -187,32 +254,37 @@ def fetch_clips(search_terms: list, seconds_each: float, config: dict, workdir: 
                     print(f"  AI-generated visual: '{brief}'")
                     seen.append({"image": img, "focus": (0.5, 0.45), "vertical": True,
                                  "title": brief})
-                    got = True
+                    got = "ia"
             except Exception as e:
                 print(f"  AI visual failed for '{term}', using stock: {e}")
         if not got and api_key:
             queries = [term, term.split()[0]] + fallback_terms
             for query in queries:
                 try:
-                    got = _pexels_clip(query, api_key, out, seconds_each, used_ids,
-                                       orientation, video_cfg["height"])
+                    if _pexels_clip(query, api_key, out, seconds_each, used_ids,
+                                    orientation, video_cfg["height"]):
+                        got = "banco"
                 except Exception as e:
                     print(f"  Pexels failed for '{query}': {e}")
                 if got:
                     break
         if not got and _cache_clip(out, used_cache):
             print(f"  Using cached b-roll for '{term}'")
-            got = True
+            got = "banco"
         if not got and seen:
             try:  # a closer look at a real picture beats a blank screen
-                _still_clip({**seen[i % len(seen)], "close": True}, seconds_each, w, h, fps,
+                shot = seen[i % len(seen)]
+                _still_clip({**shot, "close": True}, seconds_each, w, h, fps,
                             workdir / f"still_{i}.jpg", out)
                 print(f"  Reusing an earlier image for '{term}'")
-                got = True
+                got, shown = "repetida", shot if shot.get("key") else None
             except Exception as e:
                 print(f"  Reuse failed for '{term}': {e}")
         if not got:
             print(f"  Using generated background for '{term}' (last resort)")
             _gradient_clip(seconds_each, i, out, video_cfg["width"], video_cfg["height"], video_cfg["fps"])
-        paths.append(out)
+            got = "vazia"
+        scenes[i] = {"kind": got, "query": queries[i] or term, "term": term,
+                     "shot": {**shown, "image": Path(shown["image"]).name} if shown else None}
+    save_scenes(scenes, workdir)
     return paths

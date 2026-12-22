@@ -19,3 +19,4 @@ branding/
 # App (agent team): local database and finished videos waiting for approval
 data/team.db*
 library/
+data/code_backups/

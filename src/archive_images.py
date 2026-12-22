@@ -12,11 +12,11 @@ How a scene gets its picture:
   3. without the model, title words decide
 Any failure just means fewer options: this layer can never break a build.
 """
-import json
 import os
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from pathlib import Path
@@ -374,12 +374,13 @@ def _rank(groups: list, script: str, keep: int, config: dict, workdir: Path) -> 
     return rankings, retries
 
 
-def choose(scenes: list, script: str, config: dict, workdir: Path) -> list:
+def choose(scenes: list, script: str, config: dict, workdir: Path, avoid: set = frozenset()) -> list:
     """One shot (or None) per scene: {"image": Path, "focus", "vertical", "close", option fields}.
 
     scenes: [{"query", "stock", "brief"}] in order. Scenes sharing a query get different
     pictures while there are any, then a close-up of one already shown, the way
-    documentaries revisit a painting."""
+    documentaries revisit a painting.
+    avoid: keys of pictures already on screen or turned down by the review."""
     queries = [s["query"] for s in scenes]
     groups = list({s["query"]: s for s in reversed(scenes) if s["query"]}.values())[::-1]
     if not groups:
@@ -387,7 +388,8 @@ def choose(scenes: list, script: str, config: dict, workdir: Path) -> list:
     keep = max(2, max(queries.count(s["query"]) for s in groups))
 
     def with_options(wanted: list) -> list:
-        return [(s, search(s["query"], s.get("stock", ""))[:OPTIONS_PER_QUERY]) for s in wanted]
+        return [(s, [o for o in search(s["query"], s.get("stock", "")) if o["key"] not in avoid]
+                 [:OPTIONS_PER_QUERY]) for s in wanted]
 
     rankings, retries = _rank(with_options(groups), script, keep, config, workdir)
     # nothing suitable: one more search, by the editor's idea or the scene's everyday subject
@@ -400,17 +402,16 @@ def choose(scenes: list, script: str, config: dict, workdir: Path) -> list:
         for (i, _), ranking in zip(again, second):
             rankings[i] = ranking
 
-    ready, used = {}, set()  # query -> shots already on disk
-    for number, scene in enumerate(groups):
+    ready, used = {}, set(avoid)  # query -> shots already on disk
+    for scene, ranking in zip(groups, rankings):
         shots = ready[scene["query"]] = []
-        for option in rankings[number]:
+        for option in ranking:
             if len(shots) >= queries.count(scene["query"]):
                 break
-            image = workdir / f"pick_{number}_{len(shots)}"
+            image = workdir / f"pick_{uuid.uuid4().hex[:10]}"
             if option["key"] not in used and _download(option["url"], image) and _usable(image):
                 used.add(option["key"])
                 shots.append({**option, "image": image})
-    save_shots([shot for shots in ready.values() for shot in shots], workdir)
     turn: dict = {}
     result = []
     for query in queries:
@@ -436,31 +437,23 @@ FREE = ("CC0", "PDM", "PUBLIC DOMAIN", "PD", "NO RESTRICTIONS", "DOMÍNIO PÚBLI
 DESCRIPTION_LIMIT = 4900  # YouTube refuses descriptions over 5000
 
 
-def save_shots(shots: list, workdir: Path) -> None:
-    """Remember what went on screen, for the credits and the thumbnail."""
-    (workdir / "shots.json").write_text(
-        json.dumps([{**shot, "image": shot["image"].name} for shot in shots]), encoding="utf-8")
-
-
 def load_shots(workdir: Path) -> list:
-    path = workdir / "shots.json"
-    if not path.exists():
-        return []
-    return [{**shot, "image": workdir / shot["image"]}
-            for shot in json.loads(path.read_text(encoding="utf-8"))]
+    """The pictures on screen, for the credits and the thumbnail."""
+    from .visuals import load_scenes
+    shots = {s["shot"]["key"]: s["shot"] for s in load_scenes(workdir) if s and s["shot"]}
+    return [{**shot, "image": workdir / shot["image"]} for shot in shots.values()]
 
 
 def add_credits(plan: dict, workdirs: list) -> None:
     """Name the authors in the description when the licence asks for it."""
     heading = "Imagens:"
-    if f"\n{heading}\n" in plan["description"]:
-        return  # a resumed build already has them
     lines = dict.fromkeys(
         re.sub(r"[<>]", "", f"{shot['title'][:70]}, {shot['credit'] or 'autor não informado'} "
                             f"({shot['licence']}), {shot['bank']}")
         for workdir in workdirs for shot in load_shots(workdir)
         if not shot["licence"].upper().startswith(FREE))
-    text = plan["description"].rstrip()
+    # a rebuild may have changed pictures: the list is always made again
+    text = plan["description"].split(f"\n\n{heading}\n")[0].rstrip()
     if lines:
         text += f"\n\n{heading}"
     for line in lines:

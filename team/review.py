@@ -1,6 +1,8 @@
 """Equipe de Revisão: hunts for mistakes in the script and in the finished video.
 
-A problem is {"severity": grave|medio|leve, "type", "problem", "quote", "fix"}. The
+A problem is {"severity": grave|medio|leve, "type", "problem", "quote", "fix"}. In a video, one
+that the Criação team can repair by itself also has "action" and "scenes" (see
+creation.repair): cena = other picture, voz = record again, volume, tudo = build again. The
 verdict is computed here from the problems, never taken from the model.
 """
 import json
@@ -41,24 +43,34 @@ Responda SOMENTE com JSON válido:
 "quote": "trecho exato do roteiro", "problem": "o que está errado, em uma frase",
 "fix": "como corrigir, em uma frase"}}], "summary": "sua opinião em uma frase"}}"""
 
-FRAMES_PROMPT = """Estas imagens são quadros de um vídeo pronto, em ordem cronológica
-({count} quadros espalhados do começo ao fim). O roteiro narrado:
-{script}
+FRAMES_PROMPT = """Estas imagens são quadros de um vídeo pronto, em ordem cronológica. Antes de cada
+uma vem o número do quadro e o que o narrador diz naquele momento.
 
-Aponte só defeitos visíveis: quadro vazio ou só com fundo colorido (grave), imagem que não tem nada
-a ver com o que é narrado, como a foto de uma celebridade atual numa história antiga (grave),
-rosto ou mão deformada, legenda cortada, ilegível ou cobrindo o
-rosto principal, marca d'água, imagem borrada demais, conteúdo impróprio. Foto atual do lugar, do
-objeto ou do tema narrado não é defeito, mesmo numa história antiga.
+Assunto do vídeo: {title}
+
+Aponte só defeitos visíveis:
+- type "imagem", quando trocar a imagem resolve: não tem nada a ver com o que é narrado, como a foto
+  de uma celebridade atual numa história antiga (grave); quadro vazio ou só com fundo colorido
+  (grave); conteúdo impróprio (grave); rosto ou mão deformada, marca d'água, página de texto, imagem
+  borrada demais ou confusa (medio).
+- type "legenda": cortada, ilegível ou cobrindo o rosto principal.
+Foto atual do lugar, do objeto ou do tema narrado não é defeito, mesmo numa história antiga. Não
+invente problema para parecer útil.
+
+Para cada defeito de imagem, dê em "search" uma busca em inglês, de 2 a 4 palavras, para achar uma
+imagem melhor para aquele momento: pessoa, lugar, objeto ou ação concreta.
 
 Responda SOMENTE com JSON válido:
-{{"problems": [{{"frame": 1, "severity": "grave, medio ou leve", "problem": "o defeito, em uma
-frase", "fix": "como corrigir, em uma frase"}}], "summary": "sua opinião em uma frase"}}
+{{"problems": [{{"frame": 1, "type": "imagem ou legenda", "severity": "grave, medio ou leve",
+"problem": "o defeito, em uma frase", "fix": "como corrigir, em uma frase", "search": "..."}}],
+"summary": "sua opinião em uma frase"}}
 Se estiver tudo certo, devolva a lista vazia."""
 
+FRAMES_PER_CALL = 40
 
-def problem(severity: str, kind: str, text: str, fix: str = "", quote: str = "") -> dict:
-    return {"severity": severity, "type": kind, "problem": text, "fix": fix, "quote": quote}
+
+def problem(severity: str, kind: str, text: str, fix: str = "", quote: str = "", **repair) -> dict:
+    return {"severity": severity, "type": kind, "problem": text, "fix": fix, "quote": quote, **repair}
 
 
 def report(problems: list, summary: str = "", notes: list | None = None) -> dict:
@@ -144,14 +156,23 @@ def _clock(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
 
 
-def check_video_file(path: Path, kind: str, visuals: dict | None = None) -> tuple[list, dict]:
+def _at(scenes: list, *moments: float) -> list:
+    """Numbers of the scenes on screen at these moments."""
+    return sorted({i for m in moments for i, s in enumerate(scenes) if s["start"] <= m < s["end"]})
+
+
+def _repair(action: str, numbers: list) -> dict:
+    return {"action": action, "scenes": numbers} if numbers else {}
+
+
+def check_video_file(path: Path, kind: str, scenes: list) -> tuple[list, dict]:
     """Technical checks with ffmpeg: size, sound, silence, black and frozen stretches."""
     if not path.exists():
-        return [problem("grave", "arquivo", "O arquivo do vídeo não existe.")], {}
+        return [problem("grave", "arquivo", "O arquivo do vídeo não existe.", action="tudo")], {}
     info = probe(path)
     out = []
     if info["duration"] < 10:
-        return [problem("grave", "arquivo", "O vídeo está incompleto ou corrompido.")], info
+        return [problem("grave", "arquivo", "O vídeo está incompleto ou corrompido.", action="tudo")], info
     vertical = info["height"] > info["width"]
     if vertical != (kind == "short"):
         out.append(problem("grave", "formato", "A orientação da imagem não combina com o formato."))
@@ -162,65 +183,87 @@ def check_video_file(path: Path, kind: str, visuals: dict | None = None) -> tupl
                            "o YouTube não permite anúncios no meio do vídeo.",
                            "Aumentar o número de histórias ou de palavras em Ajustes."))
     if not info["audio"]:
-        out.append(problem("grave", "audio", "O vídeo está sem som."))
+        out.append(problem("grave", "audio", "O vídeo está sem som.", action="tudo"))
 
     log = _ffmpeg(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
                    "-vf", "scale=360:-2,blackdetect=d=0.8:pix_th=0.08,freezedetect=n=-60dB:d=6"]
                   + (["-af", "silencedetect=n=-45dB:d=2.5,volumedetect"] if info["audio"] else ["-an"])
                   + ["-f", "null", "-"])
     for start, length in re.findall(r"black_start:([\d.]+).*?black_duration:([\d.]+)", log):
-        out.append(problem("grave", "imagem", f"Tela preta por {float(length):.1f} s em {_clock(float(start))}."))
+        out.append(problem("grave", "imagem", f"Tela preta por {float(length):.1f} s em {_clock(float(start))}.",
+                           **_repair("cena", _at(scenes, float(start) + float(length) / 2))))
     for start in re.findall(r"freeze_start: ([\d.]+)", log):
-        out.append(problem("medio", "imagem", f"Imagem congelada a partir de {_clock(float(start))}."))
+        out.append(problem("medio", "imagem", f"Imagem congelada a partir de {_clock(float(start))}.",
+                           **_repair("cena", _at(scenes, float(start) + 3))))
     for start in re.findall(r"silence_start: (-?[\d.]+)", log):
         if float(start) < info["duration"] - 3:
-            out.append(problem("medio", "audio", f"Silêncio longo em {_clock(max(0, float(start)))}."))
+            out.append(problem("medio", "audio", f"Silêncio longo em {_clock(max(0, float(start)))}.",
+                               **_repair("voz", _at(scenes, max(0, float(start)) + 1))))
     peak = re.search(r"max_volume: (-?[\d.]+) dB", log)
     if peak and float(peak.group(1)) < -12:
-        out.append(problem("medio", "audio", "O som está muito baixo."))
+        out.append(problem("medio", "audio", "O som está muito baixo.", action="volume"))
 
-    visuals = visuals or {}
-    scenes = sum(visuals.values())
-    if visuals.get("vazia"):
-        out.append(problem("grave", "imagem", f"{visuals['vazia']} de {scenes} cenas ficaram sem imagem, "
-                           "só com fundo colorido.", "Refazer o vídeo para buscar as imagens de novo."))
-    if scenes and visuals.get("repetida", 0) / scenes > 0.34:
-        out.append(problem("medio", "imagem", f"{visuals['repetida']} de {scenes} cenas repetem uma "
-                           "imagem anterior.", "Refazer o vídeo para buscar mais imagens."))
+    empty = [i for i, s in enumerate(scenes) if s["kind"] == "vazia"]
+    if empty:
+        out.append(problem("grave", "imagem", f"{len(empty)} de {len(scenes)} cenas ficaram sem imagem, "
+                           "só com fundo colorido.", "Buscar as imagens de novo.", **_repair("cena", empty)))
+    again = [i for i, s in enumerate(scenes) if s["kind"] == "repetida"]
+    if len(again) > 0.34 * len(scenes):
+        out.append(problem("medio", "imagem", f"{len(again)} de {len(scenes)} cenas repetem uma "
+                           "imagem anterior.", "Buscar mais imagens.", **_repair("cena", again)))
     return out, info
+
+
+def _look(path: Path, video: dict, scenes: list, duration: float, config: dict) -> tuple[list, str]:
+    """A vision model watches one frame of every scene. Returns (problems, summary)."""
+    if scenes:
+        moments = [((s["start"] + s["end"]) / 2, s["text"]) for s in scenes]
+    else:  # built by an older version, which did not say when each scene shows
+        moments = [(duration * (i + 0.5) / 12, "") for i in range(12)]
+    out, summary = [], ""
+    for first in range(0, len(moments), FRAMES_PER_CALL):
+        images, frames = [], []
+        for i, (at, text) in enumerate(moments[first:first + FRAMES_PER_CALL], first):
+            frame = path.with_name(f"frame_{i}.jpg")
+            _ffmpeg(["ffmpeg", "-y", "-ss", f"{min(at, duration - 0.2):.2f}", "-i", str(path),
+                     "-frames:v", "1", "-vf", "scale=-2:480", str(frame)], 120)
+            if frame.exists():
+                frames.append(frame)
+                images.append((f"Quadro {i + 1}. Narração: {text or '(não informada)'}", frame))
+        try:
+            answer = llm.generate_json(FRAMES_PROMPT.format(title=video["data"]["plan"]["title"]),
+                                       config, images=images)
+        finally:
+            for frame in frames:
+                frame.unlink(missing_ok=True)
+        summary = summary or str(answer.get("summary") or "")
+        for raw in answer.get("problems") or []:
+            cleaned = _clean({"problems": [raw]}, "imagem")
+            number = raw.get("frame") if cleaned else None
+            if not isinstance(number, int) or not 1 <= number <= len(moments):
+                continue
+            found = cleaned[0]
+            found["problem"] = f"Em {_clock(moments[number - 1][0])}: {found['problem']}"
+            if scenes and found["type"] == "imagem":
+                found.update(_repair("cena", [number - 1]), search=str(raw.get("search") or "")[:80])
+            out.append(found)
+    return out, summary
 
 
 def review_video(video: dict, config: dict) -> dict:
     data, notes, summary = video["data"], [], ""
-    path = Path(data["file"])
-    problems, info = check_video_file(path, video["kind"], data.get("visuals"))
+    path, scenes = Path(data["file"]), data.get("scenes") or []
+    problems, info = check_video_file(path, video["kind"], scenes)
     if data.get("reserve_voice"):
         problems.append(problem(
             "medio", "audio", "Narrado com a voz reserva do Google, porque a da Microsoft não respondeu. "
             "O tempo das legendas é aproximado.", "Se preferir a voz de sempre, refaça o vídeo mais tarde."))
     if info.get("duration", 0) >= 10:
-        count = 12 if video["kind"] == "long" else 8
-        frames = []
-        for i in range(count):
-            frame = path.with_name(f"frame_{i}.jpg")
-            _ffmpeg(["ffmpeg", "-y", "-ss", f"{info['duration'] * (i + 0.5) / count:.2f}",
-                     "-i", str(path), "-frames:v", "1", "-vf", "scale=-2:640", str(frame)], 120)
-            if frame.exists():
-                frames.append(frame)
         try:
-            answer = llm.generate_json(
-                FRAMES_PROMPT.format(count=len(frames), script=full_script(data["plan"])[:9000]),
-                config, images=frames)
-            for p in answer.get("problems") or []:
-                if isinstance(p, dict) and isinstance(p.get("frame"), int) and 1 <= p["frame"] <= len(frames):
-                    at = info["duration"] * (p["frame"] - 0.5) / count
-                    p["problem"] = f"Em {_clock(at)}: {p.get('problem', '')}"
-            problems += _clean(answer, "imagem")
-            summary = str(answer.get("summary") or "")
+            seen, summary = _look(path, video, scenes, info["duration"], config)
+            problems += seen
         except Exception:
             notes.append("A conferência das imagens por IA não respondeu. Assista com atenção às imagens.")
-        for frame in frames:
-            frame.unlink(missing_ok=True)
     result = report(problems, summary, notes)
     result["duration"] = info.get("duration", 0)
     return result

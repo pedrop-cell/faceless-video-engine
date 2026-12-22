@@ -35,15 +35,17 @@ def _pending_upload(video: Path) -> bool:
     return (ROOT / "work" / stamp / "plan.json").exists()
 
 
-def cleanup(current_workdir: Path, out_file: Path, uploaded: bool, config: dict) -> None:
+def cleanup(current_workdir: Path | None, out_file: Path, uploaded: bool, config: dict) -> None:
     """Delete everything the pipeline created that is no longer needed.
 
     Policy: nothing is kept locally. Finished videos live on YouTube, stock clips
     live on Pexels. The ONLY thing spared is a video that hasn't reached YouTube
     yet (crash recovery uploads it on the next run, then deletes it).
     """
-    # temp working files (clips, audio, subtitles) — always
-    shutil.rmtree(current_workdir, ignore_errors=True)
+    # temp working files (clips, audio, subtitles) — always, unless the app keeps them
+    # to repair the video after watching it (current_workdir None)
+    if current_workdir:
+        shutil.rmtree(current_workdir, ignore_errors=True)
     # the local copy of an uploaded video — it lives on YouTube now
     if uploaded and out_file.exists():
         out_file.unlink()
@@ -98,7 +100,7 @@ def log(msg: str) -> None:
 
 
 def write_result(result_file: str | None, video: Path, plan: dict, url: str | None,
-                 thumb: Path | None = None) -> None:
+                 thumb: Path | None = None, scenes: list | None = None) -> None:
     """Hand the finished build to whoever launched it, before cleanup() deletes
     the working files (the plan and the thumbnail live there)."""
     if not result_file:
@@ -109,7 +111,7 @@ def write_result(result_file: str | None, video: Path, plan: dict, url: str | No
         kept = target.with_name("thumb_custom.jpg")
         shutil.copyfile(thumb, kept)
     target.write_text(json.dumps({
-        "file": str(video), "plan": plan, "url": url,
+        "file": str(video), "plan": plan, "url": url, "scenes": scenes or [],
         "thumb": str(kept) if kept else None}), encoding="utf-8")
 
 
@@ -200,6 +202,8 @@ def main() -> int:
     parser.add_argument("--plan-file", default=None)
     parser.add_argument("--result-file", default=None,
                         help="write a JSON summary of the finished build here (used by the app)")
+    parser.add_argument("--work-dir", default=None,
+                        help="build here and keep the files, so a later run redoes only what is missing")
     parser.add_argument("--recover-only", action="store_true")
     args = parser.parse_args()
 
@@ -223,7 +227,7 @@ def main() -> int:
             return 0
 
     stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
-    workdir = ROOT / "work" / stamp
+    workdir = Path(args.work_dir) if args.work_dir else ROOT / "work" / stamp
     workdir.mkdir(parents=True, exist_ok=True)
     OUT_DIR.mkdir(exist_ok=True)
 
@@ -289,8 +293,9 @@ def main() -> int:
             "file": out_file.name,
             "url": url,
         })
-        write_result(args.result_file, out_file, plan, url)
-        cleanup(workdir, out_file, uploaded=url is not None, config=config)
+        scenes = visuals.timeline(workdir, words, assemble._probe_duration(voice_mp3) + 0.6, td)
+        write_result(args.result_file, out_file, plan, url, scenes=scenes)
+        cleanup(None if args.work_dir else workdir, out_file, uploaded=url is not None, config=config)
         log("Done (temp files cleaned).")
         return 0
     except Exception:
