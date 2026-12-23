@@ -61,6 +61,7 @@ class Manager:
                        "remotion": threading.Event(), "conserto": threading.Event(),
                        "atualizar": threading.Event()}
         self._fix_wanted: list = []  # ids of issues the person asked to fix
+        self._renderer_tried = False  # the app installs Remotion by itself once each time it opens
         self._publish_lock = threading.Lock()
         self._recover()
 
@@ -119,7 +120,7 @@ class Manager:
                     config = load_config()
                 except json.JSONDecodeError:
                     config = None  # reported by the setup check
-                guard.run_checks(self.store, config)
+                guard.run_checks(self.store, config, preparing=not self._renderer_tried)
             finally:
                 self.busy.pop("codigo", None)
             self.ask("conserto")
@@ -182,8 +183,9 @@ class Manager:
                 self.store.set("music_tried", True)
                 self.busy.pop("preparo", None)
             self.ask("codigo")
-        # by itself only once and only if Node.js is there; the button can always retry
-        auto = not remotion_render.available() and not self.store.get("remotion_tried") and repair.find_node()
+        # by itself once each time the app opens; the button can always retry
+        auto = not self._renderer_tried and not remotion_render.available()
+        self._renderer_tried = self._renderer_tried or not auto
         if auto or self._asked["remotion"].is_set():
             self._asked["remotion"].clear()
             self._delegate("codigo", "instalar o renderizador Remotion, que pode levar alguns minutos", slot="preparo")
@@ -196,7 +198,7 @@ class Manager:
                 self.store.set("remotion_error", message)
                 self.store.event("codigo", f"O Remotion não foi instalado: {message}", "erro")
             finally:
-                self.store.set("remotion_tried", True)
+                self._renderer_tried = True
                 self.busy.pop("preparo", None)
             self.ask("codigo")
 
