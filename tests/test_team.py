@@ -1,17 +1,20 @@
 """Offline tests of the agent team: no network, no keys, no real data touched.
 Run with:  python -m unittest discover -s tests -t ."""
+import hashlib
+import io
 import json
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
 import app as app_module
 from src import llm, script_gen, visuals
-from team import common, creation, fixer, guard, manager, quality, research, review, sources, uninstall, writer
+from team import common, creation, fixer, guard, manager, quality, repair, research, review, sources, uninstall, writer
 from team.store import Store
 
 CONFIG = json.loads(common.CONFIG_EXAMPLE.read_text(encoding="utf-8-sig"))
@@ -746,7 +749,36 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(self.prepare(music=False, remotion=False), (1, 1))
         self.assertEqual(self.prepare(music=False, remotion=False), (0, 0))
 
-    def test_without_node_it_waits_for_the_button(self):
+    def test_the_missing_renderer_is_reported_only_after_the_app_tried_to_install_it(self):
+        with mock.patch.object(guard.remotion_render, "available", lambda: False):
+            keys = [[row[0] for row in guard.check_setup("", preparing)] for preparing in (True, False)]
+        self.assertEqual(["remotion" in found for found in keys], [False, True])
+
+    def node_package(self, damaged=False):
+        """What nodejs.org answers: the list of checksums, then the package."""
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as bundle:
+            bundle.writestr("node-v24.1.0-win-x64/npm.cmd", "npm")
+        digest = "0" * 64 if damaged else hashlib.sha256(data.getvalue()).hexdigest()
+        package = mock.MagicMock(iter_content=lambda size: [data.getvalue()])
+        package.__enter__.return_value = package
+        return [mock.Mock(text=f"{'1' * 64}  node-v24.1.0.tar.gz\n{digest}  node-v24.1.0-win-x64.zip\n"), package]
+
+    def test_node_goes_inside_the_app_folder(self):
+        folder = Path(tempfile.mkdtemp()) / "data" / "node"
+        for damaged in (True, False):
+            with mock.patch.object(repair, "NODE_DIR", folder), mock.patch.object(repair.platform, "machine", lambda: "AMD64"), \
+                    mock.patch.object(repair.requests, "get", side_effect=self.node_package(damaged)):
+                if damaged:
+                    self.assertRaises(RuntimeError, repair.download_node)
+                    self.assertFalse(folder.exists())
+                else:
+                    repair.download_node()
+        self.assertEqual((folder / "npm.cmd").read_text(), "npm")
+        self.assertEqual([p.name for p in folder.parent.iterdir()], ["node"])
+
+    def test_a_failed_install_is_reported_and_the_button_tries_again(self):
+        self.assertEqual(self.prepare(remotion=False, node=False, install=RuntimeError("sem internet")), (0, 1))
         self.assertEqual(self.prepare(remotion=False, node=False), (0, 0))
         self.boss.ask("remotion")
         self.assertEqual(self.prepare(remotion=False, node=False, install=RuntimeError("clique em Sim")), (0, 1))

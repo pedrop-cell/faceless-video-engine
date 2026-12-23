@@ -26,7 +26,8 @@ cd faceless-video-engine
 .\INSTALAR.bat
 ```
 
-Ele instala Python, ffmpeg e Node.js se faltarem, instala as bibliotecas, pede a chave do
+Ele instala Python e ffmpeg se faltarem, baixa o Node.js e o Remotion (as animações) para dentro da
+pasta do app, instala as bibliotecas, pede a chave do
 Gemini, cria o `config.json` do canal e, se você quiser, já abre o app. Pode rodar
 de novo a qualquer momento: ele pula o que já estiver pronto. Depois, siga só o passo 5
 (conectar ao YouTube) abaixo.

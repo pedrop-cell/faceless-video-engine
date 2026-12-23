@@ -73,8 +73,9 @@ def _key(*parts) -> str:
     return hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:16]
 
 
-def check_setup(remotion_error: str = "") -> list:
-    """(key, severity, title, detail, suggestion) for everything the PC is missing."""
+def check_setup(remotion_error: str = "", preparing: bool = False) -> list:
+    """(key, severity, title, detail, suggestion) for everything the PC is missing. preparing:
+    the app has yet to install the renderer by itself, so there is nothing to ask for."""
     out = []
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
@@ -84,11 +85,11 @@ def check_setup(remotion_error: str = "") -> list:
         out.append(("gemini", "grave", "Falta a chave do Gemini",
                     "As equipes usam o Gemini para pesquisar, escrever e revisar.",
                     "Crie a chave grátis no Google AI Studio e cole em Ajustes."))
-    if not remotion_render.available():
+    if not preparing and not remotion_render.available():
         out.append(("remotion", "leve", "O renderizador Remotion não está instalado",
                     "Os vídeos saem pelo ffmpeg, com animações mais simples."
                     + (f"\n\nÚltima tentativa: {remotion_error}" if remotion_error else ""),
-                    "Clique em Instalar agora. Se o Windows pedir permissão, clique em Sim."))
+                    "Clique em Instalar agora. Leva alguns minutos."))
     if not music.has_music():
         out.append(("music", "leve", "Os vídeos estão sem trilha sonora",
                     "A pasta assets/music está vazia, então só há a voz.",
@@ -234,7 +235,7 @@ def review_next_file(store: Store, config: dict) -> tuple[str, int] | None:
     return None
 
 
-def run_checks(store: Store, config: dict | None) -> int:
+def run_checks(store: Store, config: dict | None, preparing: bool = False) -> int:
     """One full round. config is None when config.json itself is broken."""
     fresh = 0
 
@@ -248,7 +249,7 @@ def run_checks(store: Store, config: dict | None) -> int:
             fresh += store.report_issue(key, source, severity, title, detail, suggestion, file)
         store.resolve_missing(source, seen)
 
-    publish("computador", check_setup(store.get("remotion_error", "")))
+    publish("computador", check_setup(store.get("remotion_error", ""), preparing))
     publish("código", check_static())
     publish("testes", check_tests())
     publish("versão", check_update())

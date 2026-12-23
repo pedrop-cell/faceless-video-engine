@@ -56,19 +56,10 @@ Step "3/6 Bibliotecas Python"
 & $pyExe @pyArgs -m pip install -r requirements.txt --quiet
 if ($LASTEXITCODE -ne 0) { throw "Falha ao instalar as bibliotecas Python." }
 
-Step "4/6 Renderizador Remotion (opcional, melhora o visual)"
-if (-not (Has "npm")) {
-    try { Winget-Install "OpenJS.NodeJS.LTS" "Node.js" } catch { Write-Host "Node.js não instalado; o engine usa o ffmpeg." }
-}
-if (Has "npm") {
-    Push-Location (Join-Path $root "remotion")
-    try { & npm.cmd install --no-audit --no-fund | Out-Host } catch { Write-Host $_ }
-    if (-not (Test-Path "node_modules\.bin\remotion.cmd")) {
-        Write-Host "O Remotion não foi instalado. No app, abra a aba Código e clique em Instalar agora." -ForegroundColor Yellow
-    }
-    Pop-Location
-} else {
-    Write-Host "O Node.js não foi instalado (talvez o pedido de permissão tenha sido recusado). No app, abra a aba Código e clique em Instalar agora." -ForegroundColor Yellow
+Step "4/6 Renderizador Remotion (animações do vídeo; leva alguns minutos)"
+& $pyExe @pyArgs -m team.repair
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Os vídeos já funcionam sem ele, com animações mais simples. O app tenta instalar de novo quando abrir." -ForegroundColor Yellow
 }
 
 Step "5/6 Chave do Gemini (.env)"
