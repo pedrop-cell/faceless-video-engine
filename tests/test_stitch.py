@@ -1,4 +1,5 @@
 """Joining the parts of a long video, with real (tiny) files."""
+import re
 import shutil
 import subprocess
 import unittest
@@ -7,6 +8,7 @@ from tempfile import mkdtemp
 from unittest import mock
 
 import run_weekly
+from src import assemble
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
@@ -33,6 +35,16 @@ class StitchTest(unittest.TestCase):
 
     def test_equal_parts_are_joined_as_they_are(self):
         self.assertAlmostEqual(self.join(self.part("a.mp4", 15360, 48000), self.part("b.mp4", 15360, 48000)), 4, delta=0.2)
+
+    def test_the_finished_video_plays_at_the_loudness_of_youtube(self):
+        quiet = self.dir / "quiet.mp4"
+        subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:r=30:d=4", "-f", "lavfi", "-i",
+                        "sine=d=4,volume=0.2", "-c:v", "libx264", "-c:a", "aac", str(quiet)], check=True, capture_output=True)
+        assemble.level(quiet)
+        heard = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(quiet), "-af", "ebur128", "-f", "null", "-"],
+                               capture_output=True, text=True).stderr
+        self.assertAlmostEqual(float(re.findall(r"I:\s+(-?[\d.]+) LUFS", heard)[-1]), assemble.LOUDNESS, delta=1)
+        self.assertAlmostEqual(run_weekly._probe(quiet), 4, delta=0.2)
 
 
 if __name__ == "__main__":

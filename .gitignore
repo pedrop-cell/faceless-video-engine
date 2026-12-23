@@ -20,3 +20,4 @@ branding/
 data/team.db*
 library/
 data/code_backups/
+data/bank_cache/

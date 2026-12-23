@@ -68,7 +68,7 @@ def set_env_key(name: str, value: str) -> None:
 
 def redact(text: str) -> str:
     """Strip API keys from anything that will be stored or shown."""
-    for name in ("GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY", "YOUTUBE_API_KEY"):
+    for name in ("GEMINI_API_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY", "YOUTUBE_API_KEY", "WIKIMEDIA_CONTACT"):
         value = os.getenv(name, "").strip()
         if value:
             text = text.replace(value, "***")
@@ -138,3 +138,12 @@ def full_script(plan: dict) -> str:
     if len(parts) == 1:
         return parts[0][1]["script"]
     return "\n\n".join(f"[{label}]\n{part['script']}" for label, part in parts)
+
+
+def promised(title: str) -> int:
+    """How many items the title announces: 15 in "15 descobertas que...". 0 when it announces none."""
+    match = re.match(r"\W*(?:as |os |top )?(\d{1,2})\s+[^\W\d]", title.lower())
+    # "20 anos depois" counts time, not items
+    if not match or re.match(r"\W*(?:as |os |top )?\d{1,2}\s+(anos?|dias?|horas?|minutos?|segundos?|s[ée]culos?|mil|milh)", title.lower()):
+        return 0
+    return int(match.group(1))

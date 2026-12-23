@@ -24,13 +24,13 @@ class ChooseTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.found = {}
-        self.answers = []
+        self.answers, self.asked = [], []
 
-        def save(url, out, retry=True):
+        def save(url, out, tries=4):
             Image.new("RGB", (900, 900), "red").save(out, "PNG")
             return True
-        for target, value in (("search", lambda q, stock="": self.found.get(q, [])), ("_download", save),
-                              ("article_images", lambda title: self.found.get(f"article {title}", []))):
+        for target, value in (("search", self.search), ("_download", save), ("CACHE", self.dir / "cache"),
+                              ("subject_images", lambda title: self.found.get(f"article {title}", []))):
             patcher = mock.patch.object(banks, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -38,45 +38,68 @@ class ChooseTest(unittest.TestCase):
         self.model = patcher.start()
         self.addCleanup(patcher.stop)
 
+    def search(self, query, asked):
+        self.asked.append((query, banks.pixabay in asked))
+        return self.found.get(query, [])
+
+    def rank(self, *scenes):
+        """An answer of the model: the pictures, by number, for each scene."""
+        return {"scenes": [{"scene": n, "ranking": [{"image": f"A{i}"} for i in ranking]}
+                           for n, ranking in enumerate(scenes, 1)]}
+
     def on_screen(self, folder, *keys):
         visuals.save_scenes([{"kind": "arquivo", "query": "", "term": "", "shot": {
             **option(k, licence), "image": "p"}} for k, licence in keys], folder)
 
-    def choose(self, *queries, stock="thing", article=""):
-        return banks.choose([{"query": q, "stock": stock, "show": "", "text": ""} for q in queries], {}, self.dir,
-                            article=article)
+    def choose(self, *scenes, **options):
+        """scenes: a query, or (subject, query)."""
+        scenes = [("", s) if isinstance(s, str) else s for s in scenes]
+        with mock.patch("builtins.print"):
+            return banks.choose([{"subject": subject, "query": q, "stock": "" if subject else "thing", "show": "",
+                                  "text": ""} for subject, q in scenes], {}, self.dir, **options)
 
-    def test_follows_the_editor_and_repeats_as_close_up(self):
-        self.found = {"a": [option("1"), option("2"), option("3")]}
-        self.answers = [{"groups": [{"group": 1, "ranking": [
-            {"image": "1C", "focus": [0.2, 9]}, {"image": "1A"}, {"image": "1Z"}]}]}]
-        shots = self.choose("a", "a", "a")
-        self.assertEqual([s["key"] for s in shots], ["Banco:3", "Banco:1", "Banco:3"])
-        self.assertEqual([s["close"] for s in shots], [False, False, True])
-        self.assertEqual(shots[0]["focus"], (0.2, 1.0))
+    def test_scenes_of_one_subject_show_different_pictures_of_it(self):
+        self.found = {"article Rosetta Stone": [option(str(n)) for n in range(1, 8)]}
+        self.answers = [self.rank([3, 1], [3, 1], [3, 1], [3, 1])]
+        shots = self.choose(*[("Rosetta Stone", "stone")] * 4)
+        self.assertEqual([s and (s["key"], s["close"]) for s in shots],
+                         [("Banco:3", False), ("Banco:1", False), None, ("Banco:3", True)])
+        self.assertEqual(self.asked, [])  # enough of the very thing: nothing else is searched
+
+    def test_stock_photos_never_stand_in_for_a_named_subject(self):
+        self.answers = [self.rank([]), self.rank([]), self.rank([])]
+        self.choose(("Howard Carter", "howard carter"), "wooden ship")
+        self.assertEqual([q for q, stock in self.asked if stock], ["thing"])
+
+    def test_focus_and_unknown_labels(self):
+        self.found = {"a": [option("1")]}
+        self.answers = [{"scenes": [{"scene": 1, "ranking": [{"image": "A9"}, {"image": "A1", "focus": [0.2, 9]}]}]}]
+        self.assertEqual(self.choose("a")[0]["focus"], (0.2, 1.0))
 
     def test_searches_again_when_nothing_is_related(self):
         self.found = {"a": [option("1")], "market": [option("2")]}
-        self.answers = [{"groups": [{"group": 1, "ranking": [], "retry": "market"}]},
-                        {"groups": [{"group": 1, "ranking": [{"image": "1A"}]}]}]
+        self.answers = [{"scenes": [{"scene": 1, "ranking": [], "retry": "market"}]}, self.rank([1])]
         self.assertEqual(self.choose("a")[0]["key"], "Banco:2")
 
-    def test_the_article_covers_what_the_search_does_not_find(self):
-        self.found = {"a": [option("1")], "article Velcro": [option("7"), option("8")]}
-        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}]}, {"group": 2, "ranking": [{"image": "P2"}]},
-                                    {"group": 3, "ranking": []}, {"group": 0, "ranking": [{"image": "P1"}]}]}]
-        shots = self.choose("a", "b", "c", stock="", article="Velcro")
-        self.assertEqual([s["key"] for s in shots], ["Banco:1", "Banco:8", "Banco:7"])
+    def test_pictures_of_other_parts_are_the_last_choice(self):
+        self.found = {"a": [option("1"), option("2")]}
+        self.answers = [self.rank([1, 2], [1, 2])]
+        self.assertEqual([s["key"] for s in self.choose("a", "a", shown={"Banco:1"})], ["Banco:2", "Banco:1"])
+
+    def test_the_subject_is_safe_even_when_nobody_can_look(self):
+        self.found = {"article Pompeii": [option("7", title="Via dell Abbondanza")]}
+        self.model.side_effect = RuntimeError("quota")
+        self.assertEqual(self.choose(("Pompeii", "ruins"))[0]["key"], "Banco:7")
 
     def test_a_title_sharing_one_word_is_not_enough(self):
         self.found = {"lisbon earthquake 1755": [option("1", title="Lisbon tram")]}
         self.model.side_effect = RuntimeError("quota")
-        self.assertEqual(self.choose("lisbon earthquake 1755", stock=""), [None])
+        self.assertEqual(self.choose("lisbon earthquake 1755"), [None])
 
     def test_titles_decide_without_a_model(self):
         self.found = {"velcro dog": [option("1", title="A boat"), option("2", title="Velcro on a dog")]}
         self.model.side_effect = RuntimeError("quota")
-        self.assertEqual(self.choose("velcro dog", stock="")[0]["key"], "Banco:2")
+        self.assertEqual(self.choose("velcro dog")[0]["key"], "Banco:2")
 
     def test_credits_only_when_the_licence_asks(self):
         for name, licence in (("um", "CC BY-SA 4.0"), ("dois", "Public domain")):
@@ -91,8 +114,22 @@ class ChooseTest(unittest.TestCase):
         mock.patch.stopall()
         good, bad = mock.Mock(return_value=[option("1")]), mock.Mock(side_effect=RuntimeError("x"))
         good.__name__ = bad.__name__ = "bank"
-        with mock.patch.object(banks, "BANKS", [bad, good]):
-            self.assertEqual(len(ORIGINAL_SEARCH("q")), 1)
+        with mock.patch("builtins.print"):
+            self.assertEqual(len(ORIGINAL_SEARCH("q", [bad, good])), 1)
+
+    def test_pictures_seen_through_wikipedia_are_told_apart(self):
+        info = {"mime": "image/jpeg", "width": 900, "height": 900, "url": "http://x/a.jpg",
+                "extmetadata": {"LicenseShortName": {"value": "CC0"}}}
+        data = {"query": {"pages": {str(-n): {"title": f"File:{name}.jpg", "imageinfo": [info]}
+                                    for n, name in enumerate(["Stone", "Fort", "UK location map"], 1)}}}
+        self.assertEqual([o["key"] for o in banks._commons_options(data)],
+                         ["Wikimedia Commons:Stone", "Wikimedia Commons:Fort"])
+
+    def test_the_contact_goes_only_to_wikimedia(self):
+        with mock.patch.dict("os.environ", {"WIKIMEDIA_CONTACT": "ana@example.com"}):
+            self.assertIn("ana@example.com", banks._headers("https://en.wikipedia.org/w/api.php")["User-Agent"])
+            for url in ("https://api.openverse.org/v1", "https://wikipedia.org.evil.com/"):
+                self.assertNotIn("ana", banks._headers(url)["User-Agent"])
 
     def fetch(self):
         def clip(still, seconds, w, h, fps, out, focus):
@@ -100,19 +137,26 @@ class ChooseTest(unittest.TestCase):
         with mock.patch("src.ai_images.ken_burns", clip), mock.patch("builtins.print"), \
                 mock.patch.dict("os.environ", {"PEXELS_API_KEY": ""}):
             cfg = {"video": {**CONFIG["video"], "ai_image_ratio": 0}}
-            shot = {"query": "a", "stock": "x", "show": "a thing"}
+            shot = {"subject": "", "query": "a", "stock": "x", "show": "a thing"}
             visuals.fetch_clips([shot, shot], [{"start": 0, "end": 2, "text": ""}, {"start": 2, "end": 4, "text": ""}],
                                 cfg, self.dir)
         return [(s["kind"], s["shot"]["key"]) for s in visuals.load_scenes(self.dir)]
 
     def test_a_repair_changes_only_the_scene_sent_back(self):
         self.found = {"a": [option("1"), option("2")], "fox": [option("2"), option("3")]}
-        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}, {"image": "1B"}]}]}]
+        self.answers = [self.rank([1, 2], [1, 2])]
         self.assertEqual(self.fetch(), [("arquivo", "Banco:1"), ("arquivo", "Banco:2")])
         visuals.redo_scene(self.dir, 1, "fox")
-        self.answers = [{"groups": [{"group": 1, "ranking": [{"image": "1A"}]}]}]
+        self.answers = [self.rank([1])]  # 2 was turned down, so 3 is the first option
         self.assertEqual(self.fetch(), [("arquivo", "Banco:1"), ("arquivo", "Banco:3")])
         self.assertEqual(self.fetch()[1][1], "Banco:3")  # nothing missing: no search, no model
+
+    def test_a_scene_without_a_good_picture_stays_on_the_one_beside_it(self):
+        self.found = {"a": [option("1"), option("2")]}
+        self.answers = [self.rank([1], [2])]
+        self.fetch()
+        visuals.redo_scene(self.dir, 1, give_up=True)
+        self.assertEqual(self.fetch(), [("arquivo", "Banco:1"), ("repetida", "Banco:1")])
 
     def test_timeline(self):
         self.on_screen(self.dir, ("1", "CC0"), ("2", "CC0"))

@@ -1,4 +1,4 @@
-"""Equipe de Criação, the writing half: the script, its corrections and its length.
+"""Equipe de Roteiro: the script, its corrections and its length.
 
 A script is a list of spoken blocks (see common.script_parts). Whoever changes one works block
 by block, so a bad answer for one block never costs the good ones.
@@ -50,7 +50,7 @@ WRITE_PROMPT = """Você é o roteirista de um canal do YouTube sobre: {niche}
 Escreva o roteiro de um {what}. Tema: {topic}
 {angle}
 {style}
-
+{lessons}
 BLOCOS, nesta ordem e com este tamanho em palavras. O tempo do vídeo depende disso: conte as
 palavras de cada bloco e não entregue bloco menor.
 {blocks}
@@ -228,8 +228,9 @@ def _replace(plan: dict, blocks, accept, config: dict) -> dict:
     return new
 
 
-def write_plan(video: dict, config: dict) -> dict:
-    """Topic plus researched facts -> full plan (script, title, description...)."""
+def write_plan(video: dict, config: dict, lessons: list = ()) -> dict:
+    """Topic plus researched facts -> full plan (script, title, description...).
+    lessons: what Qualidade sent back in earlier videos."""
     data, long = video["data"], video["kind"] == "long"
     dossier = data.get("dossier") or {}
     chapters = dossier.get("chapters") or [{"name": video["topic"], "focus": data.get("angle", ""),
@@ -258,6 +259,8 @@ def write_plan(video: dict, config: dict) -> dict:
         else f"Short de {int(wanted_seconds('short', config))} segundos",
         topic=video["topic"], angle=f"Ângulo: {data['angle']}" if data.get("angle") else "", style=_style(config),
         blocks="\n".join(f"{i}. ({goal} palavras) {note}" for i, (goal, note) in enumerate(zip(goals, notes), 1)),
+        lessons="\nERROS QUE A EQUIPE DE QUALIDADE DEVOLVEU EM VÍDEOS ANTERIORES. Não repita:\n"
+        + "\n".join(f"- {x}" for x in lessons) + "\n" if lessons else "",
         structure=structure, cta=ed["cta"], count=count, title_size=90 if long else 80,
         sources=dossier.get("text") or "(nenhuma respondeu: conte só o que é amplamente documentado, sem número duvidoso)",
         playlists=", ".join(playlists))

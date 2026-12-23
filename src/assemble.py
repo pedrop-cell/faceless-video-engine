@@ -1,5 +1,6 @@
 """Assemble the final Short with ffmpeg: normalize clips, concat, burn captions, mix audio."""
 import random
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,6 +22,26 @@ def _run(args: list, cwd: Path) -> None:
     proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg failed ({' '.join(args[:6])}...):\n{proc.stderr[-3000:]}")
+
+
+LOUDNESS = -14.0  # LUFS, the level YouTube plays at: it lowers loud videos but never raises quiet ones
+
+
+def level(video: Path) -> None:
+    """Bring the finished video to YouTube's loudness. The picture is copied untouched."""
+    heard = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(video), "-vn", "-af", "ebur128", "-f", "null", "-"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", heard.stderr)
+    if heard.returncode != 0 or not found or float(found[-1]) < -50:  # no sound to measure: the review reports it
+        return
+    gain = LOUDNESS - float(found[-1])
+    if abs(gain) < 1:
+        return
+    done = video.with_name(f"{video.stem}_level{video.suffix}")
+    _run(["ffmpeg", "-y", "-i", str(video.resolve()), "-map", "0:v", "-map", "0:a", "-c:v", "copy",
+          "-af", f"volume={gain:.1f}dB,alimiter=limit=0.84:level=false,aresample=48000", "-c:a", "aac", "-b:a", "192k",
+          "-movflags", "+faststart", str(done.resolve())], video.parent)
+    done.replace(video)
 
 
 def _probe_duration(path: Path) -> float:

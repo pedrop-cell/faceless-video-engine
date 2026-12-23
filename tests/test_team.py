@@ -11,7 +11,7 @@ from unittest import mock
 
 import app as app_module
 from src import llm, script_gen, visuals
-from team import common, creation, fixer, guard, manager, research, review, sources, uninstall, writer
+from team import common, creation, fixer, guard, manager, quality, research, review, sources, uninstall, writer
 from team.store import Store
 
 CONFIG = json.loads(common.CONFIG_EXAMPLE.read_text(encoding="utf-8-sig"))
@@ -42,11 +42,14 @@ class ProductionTest(unittest.TestCase):
             mock.patch.object(manager.Manager, "_prepare", lambda self: None),
             mock.patch.object(manager, "log_error", lambda where: "erro de teste"),
             mock.patch.object(research, "dossier", lambda *a: {"text": "fatos", "links": []}),
-            mock.patch.object(writer, "write_plan", lambda v, c: short_plan()),
+            mock.patch.object(writer, "write_plan", lambda v, c, *a: short_plan()),
             mock.patch.object(writer, "rewrite", lambda plan, *a: {**plan, "fixed": True}),
             mock.patch.object(writer, "learn_pace"),
             mock.patch.object(creation, "record", lambda *a: 45.0),
             mock.patch.object(creation, "produce", self.produce),
+            mock.patch.object(creation, "storyboard", lambda *a: [{"kind": "arquivo", "part": "", "index": 0}]),
+            mock.patch.object(review, "check_pictures", lambda v, c: GOOD),
+            mock.patch.object(quality, "_product", lambda v, c: ([], "")),
             mock.patch.object(review, "review_script", lambda v, c: GOOD),
             mock.patch.object(review, "review_video", lambda v, c: GOOD),
         ]
@@ -92,6 +95,43 @@ class ProductionTest(unittest.TestCase):
         return review.report([review.problem(severity, "imagem", f"Cena {scene} errada", action="cena",
                                              scenes=[scene], search="cat")])
 
+    def product(self, *rounds):
+        """What Qualidade sees in the finished video each time it gets there."""
+        rounds = iter(rounds)
+        return mock.patch.object(quality, "_product", lambda v, c: (next(rounds), ""))
+
+    def test_quality_sends_a_scene_back_to_the_video_team(self):
+        bad = {**review.problem("grave", "imagem", "Foto genérica", action="cena", scenes=[0]), "team": "video"}
+        with self.product([bad], []), mock.patch.object(creation, "repair", return_value=True) as repair:
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds, repair.call_count), ("waiting", 2, 1))
+        self.assertEqual([f["where"] for f in video["data"]["fixes"]], ["qualidade"])
+        self.assertTrue(video["data"]["quality"]["passed"])
+
+    def test_quality_sends_the_text_back_and_the_video_is_made_again(self):
+        bad = {**review.problem("grave", "produto", "Não cumpre o título"), "team": "roteiro"}
+        with self.product([bad], []), \
+                mock.patch.object(writer, "rewrite", lambda plan, *a: {**plan, "script": "Outra história real."}):
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds, video["data"]["plan"]["script"]),
+                         ("waiting", 2, "Outra história real."))
+        self.assertEqual(self.store.get("lessons"), ["Não cumpre o título"])
+
+    def test_quality_gives_up_and_says_so(self):
+        bad = {**review.problem("grave", "imagem", "Foto genérica", action="cena", scenes=[0]), "team": "video"}
+        with self.product(*[[bad]] * 9), mock.patch.object(creation, "repair", return_value=True):
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds), ("waiting", 1 + manager.MAX_RETURNS))
+        self.assertFalse(video["data"]["quality"]["passed"])
+
+    def test_no_picture_is_built_before_the_editors_approve_it(self):
+        verdicts = iter([self.defect("grave")] * manager.MAX_PICTURES)
+        with mock.patch.object(review, "check_pictures", lambda v, c: next(verdicts)), \
+                mock.patch.object(creation, "repair", return_value=True) as repair:
+            video = self.run_one()
+        self.assertEqual((video["status"], self.builds), ("waiting", 1))
+        self.assertEqual([c.kwargs["give_up"] for c in repair.call_args_list], [False, False, True])
+
     def test_defects_are_repaired_without_asking(self):
         verdicts = iter([self.defect("leve"), GOOD])
         with mock.patch.object(review, "review_video", lambda v, c: next(verdicts)), \
@@ -101,11 +141,11 @@ class ProductionTest(unittest.TestCase):
         self.assertEqual([f["problem"] for f in video["data"]["fixes"]], ["Cena 0 errada"])
 
     def test_repairs_stop_and_only_what_was_solved_is_claimed(self):
-        verdicts = iter([self.defect(scene=1)] + [self.defect(scene=2)] * manager.MAX_REPAIRS)
+        verdicts = iter([self.defect(scene=1)] + [self.defect(scene=2)] * 9)
         with mock.patch.object(review, "review_video", lambda v, c: next(verdicts)), \
                 mock.patch.object(creation, "repair", return_value=True):
             video = self.run_one()
-        self.assertEqual((video["status"], self.builds), ("waiting", 1 + manager.MAX_REPAIRS))
+        self.assertEqual((video["status"], self.builds), ("waiting", 1 + manager.MAX_REPAIRS + manager.MAX_RETURNS))
         self.assertEqual([f["problem"] for f in video["data"]["fixes"]], ["Cena 1 errada"])
 
     def test_failed_repair_keeps_the_finished_video(self):
@@ -332,6 +372,28 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(plan["outro"]["script"], f"quatro {CTA}")
 
 
+class QualityTest(unittest.TestCase):
+    def check(self, title="Um título", **plan):
+        return [p["problem"] for p in quality.check_script({"data": {"plan": {**long_plan(), "title": title, **plan}}})]
+
+    def test_counts_what_the_title_promises(self):
+        for title, count in (("15 Descobertas Arqueológicas Que Mudaram a História", 15), ("As 7 maravilhas", 7),
+                             ("20 anos no deserto", 0), ("Julho de 1518", 0), ("3 mil soldados de barro", 0)):
+            self.assertEqual(common.promised(title), count, title)
+        self.assertIn("promete 15", self.check("15 descobertas incríveis", format="lista")[0])
+
+    def test_english_and_symbols_never_reach_the_voice(self):
+        self.assertEqual(self.check(), [])
+        self.assertIn("inglês", self.check(intro={"script": "They found the tomb of the king in the valley."})[0])
+        self.assertIn("símbolos", self.check(intro={"script": "Uma **grande** tumba."})[0])
+        self.assertEqual(self.check(intro={"script": "Howard Carter foi ao Metropolitan Museum of Art em 1922."}), [])
+
+    def test_too_many_stock_photos_go_back(self):
+        scenes = [{"kind": "arquivo", "bank": "Pixabay" if i < 4 else "The Met"} for i in range(10)]
+        video = {"data": {"plan": short_plan(), "scenes": scenes, "dossier": {"text": "x"}}}
+        self.assertEqual([(p["team"], p["scenes"]) for p in quality._process(video, {})], [("video", [0, 1, 2, 3])])
+
+
 class VerdictTest(unittest.TestCase):
     def scenes(self, n, severity="grave"):
         return [review.problem(severity, "imagem", "x", action="cena", scenes=[i]) for i in range(n)]
@@ -395,7 +457,7 @@ class RepairTest(unittest.TestCase):
     def test_one_scene(self):
         self.assertTrue(creation.repair(self.video, [{"action": "cena", "scenes": [2], "search": "red fox"}]))
         self.assertEqual([bool(s) for s in visuals.load_scenes(self.part)], [True, False])
-        self.assertEqual(visuals.load_fixes(self.part), {"rejected": ["y"], "queries": {"1": "red fox"}})
+        self.assertEqual(visuals.load_fixes(self.part), {"rejected": ["y"], "queries": {"1": "red fox"}, "neighbour": []})
         self.assertFalse((self.part / "item_2.mp4").exists())
         self.assertTrue((self.part / "words.json").exists())
 

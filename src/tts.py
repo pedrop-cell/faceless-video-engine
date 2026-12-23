@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 import time
+from functools import partial
 from pathlib import Path
 
 import aiohttp
@@ -128,58 +129,104 @@ def with_rate_shift(config: dict, plan: dict) -> dict:
     tts_cfg = config.get("tts", {})
     if not plan.get("rate_shift"):
         return config
-    return {**config, "tts": {**tts_cfg, "rate": _fmt_rate(tts_cfg.get("rate", "+8%"), int(plan["rate_shift"]))}}
+    return {**config, "tts": {**tts_cfg, "rate": _fmt_rate(tts_cfg.get("rate", "+8%"), int(plan["rate_shift"])),
+                             "shift": int(plan["rate_shift"])}}
 
 
 def make_voiceover(text: str, config: dict, out_mp3: Path, narrator: Path) -> list:
-    """Generate out_mp3 and return [{word, start, end}, ...] timings in seconds.
-
-    narrator: a file that remembers which voice this video started with, so a drop in the
-    middle of a long video never changes the narrator halfway.
-
-    A voice already recorded for this same text is kept: only the pictures may need work."""
-    saved, request = out_mp3.with_name("words.json"), [text, config.get("tts", {})]
-    if saved.exists() and out_mp3.exists():
-        earlier = json.loads(saved.read_text(encoding="utf-8"))
-        if earlier["request"] == request:
-            return earlier["words"]
-    words = _record(text, config, out_mp3, narrator)
-    saved.write_text(json.dumps({"request": request, "words": words}), encoding="utf-8")
-    return words
+    """Generate out_mp3 and return [{word, start, end}, ...] timings in seconds."""
+    return make_voiceovers([(text, out_mp3)], config, narrator)[0]
 
 
-def _record(text: str, config: dict, out_mp3: Path, narrator: Path) -> list:
+def make_voiceovers(parts: list, config: dict, narrator: Path) -> list:
+    """Record [(text, out_mp3), ...], the blocks of one video, and return the word timings of each.
+
+    narrator: a file that remembers which voice this video started with, so a drop in the middle
+    of a long video never changes the narrator halfway.
+
+    A voice already recorded for the same text is kept: only the pictures may need work."""
+    settings, results, todo = config.get("tts", {}), {}, []
+
+    def keep(i: int, words: list) -> None:
+        text, out = parts[i]
+        results[i] = words
+        out.with_name("words.json").write_text(
+            json.dumps({"request": [text, settings], "words": words}), encoding="utf-8")
+
+    for i, (text, out) in enumerate(parts):
+        saved = out.with_name("words.json")
+        if saved.exists() and out.exists():
+            earlier = json.loads(saved.read_text(encoding="utf-8"))
+            if earlier["request"] == [text, settings]:
+                results[i] = earlier["words"]
+                continue
+        todo.append(i)
+
     chosen = narrator.read_text(encoding="utf-8") if narrator.exists() else ""
     if chosen != "reserve":
-        can_switch = not chosen and reserve_voice.available()
-        try:
-            words = _edge_voiceover(text, config, out_mp3,
-                                    OUTAGE_WITH_RESERVE if can_switch else OUTAGE_SECONDS)
+        while todo:
+            can_switch = not chosen and reserve_voice.available()
+            text, out = parts[todo[0]]
+            try:
+                words = _edge_voiceover(text, config, out, OUTAGE_WITH_RESERVE if can_switch else OUTAGE_SECONDS)
+            except Exception as e:
+                if not can_switch:
+                    raise
+                unreachable = e
+                print(f"  A voz da Microsoft falhou ({type(e).__name__}), tentando a voz reserva do Google", flush=True)
+                break
             narrator.write_text("edge", encoding="utf-8")
-            return words
+            chosen = "edge"
+            keep(todo.pop(0), words)
+    def keep_reserve(i: int, words: list) -> None:
+        """This voice has no speed setting and few free requests a day: the reading is kept as it
+        came, and a change of speed is made from it."""
+        out = parts[i][1]
+        plain = out.with_name("plain.mp3")
+        out.replace(plain)
+        plain.with_name("plain.json").write_text(json.dumps({"text": parts[i][0], "words": words}), encoding="utf-8")
+        keep(i, reserve_voice.change_speed(plain, words, settings.get("shift", 0), out))
+
+    if chosen == "reserve":
+        for i in list(todo):
+            plain = parts[i][1].with_name("plain.json")
+            earlier = json.loads(plain.read_text(encoding="utf-8")) if plain.exists() else {}
+            if earlier.get("text") == parts[i][0]:
+                out = parts[i][1]
+                keep(i, reserve_voice.change_speed(out.with_name("plain.mp3"), earlier["words"], settings.get("shift", 0), out))
+                todo.remove(i)
+    if todo:
+        try:
+            reserve_voice.speak([(*parts[i], partial(keep_reserve, i)) for i in todo], config)
         except Exception as e:
-            if not can_switch:
-                raise
-            unreachable = e
-            print(f"  A voz da Microsoft falhou ({type(e).__name__}), tentando a voz reserva do Google",
-                  flush=True)
-    try:
-        words = reserve_voice.speak(text, config, out_mp3)
-    except Exception as e:
-        print(f"  A voz reserva também falhou: {e}", flush=True)
-        if chosen == "reserve":
-            raise VoiceUnavailable(
-                "A voz reserva do Google não respondeu. O limite grátis pode ter acabado por hoje. "
-                "Tente de novo mais tarde.") from e
-        raise unreachable
-    narrator.write_text("reserve", encoding="utf-8")
-    print("  Reserve voice used", flush=True)
-    return words
+            print(f"  A voz reserva também falhou: {e}", flush=True)
+            if any(i in results for i in todo):
+                narrator.write_text("reserve", encoding="utf-8")  # goes on from here next time
+                chosen = "reserve"
+            if chosen == "reserve":
+                raise VoiceUnavailable(
+                    "A voz reserva do Google não respondeu. O limite grátis pode ter acabado por hoje. "
+                    "O que já foi gravado está guardado. Tente de novo mais tarde.") from e
+            raise unreachable
+        narrator.write_text("reserve", encoding="utf-8")
+        print("  Reserve voice used", flush=True)
+    return [results[i] for i in range(len(parts))]
+
+
+# These voices guess the language of every sentence and read one full of foreign names in English.
+FIXED_LANGUAGE = {"pt-BR-ThalitaMultilingualNeural": "pt-BR-FranciscaNeural"}
+
+
+def _voice_name(config: dict) -> str:
+    voice = config.get("tts", {}).get("voice", "en-US-AndrewMultilingualNeural")
+    if "portug" in str(config.get("language", "")).lower() and not voice.startswith("pt-"):
+        return "pt-BR-AntonioNeural"
+    return FIXED_LANGUAGE.get(voice, voice)
 
 
 def _edge_voiceover(text: str, config: dict, out_mp3: Path, patience: float) -> list:
     tts_cfg = config.get("tts", {})
-    voice = tts_cfg.get("voice", "en-US-AndrewMultilingualNeural")
+    voice = _voice_name(config)
     base_rate = tts_cfg.get("rate", "+8%")
     workdir = out_mp3.parent
 

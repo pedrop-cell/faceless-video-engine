@@ -196,6 +196,8 @@ def main() -> int:
                         help="build here and keep the files, so a later run redoes only what is missing")
     parser.add_argument("--voice-only", action="store_true",
                         help="only record the narration and write its length to --result-file")
+    parser.add_argument("--pictures-only", action="store_true",
+                        help="stop after choosing the picture of each scene and list them in --result-file")
     parser.add_argument("--recover-only", action="store_true")
     args = parser.parse_args()
 
@@ -252,10 +254,15 @@ def main() -> int:
         captions.build_ass(words, config, ass_file, hook=hook)
 
         log("4/6 Fetching background clips...")
-        part = {"dir": workdir, "about": plan["topic"], "words": words, "seconds": duration}
+        part = {"dir": workdir, "about": plan["topic"], "article": plan.get("wiki", ""), "words": words, "seconds": duration}
         scenes.plan([part], plan["title"], config)
+        if args.pictures_only:
+            visuals.pick(part["shots"], part["scenes"], config, workdir, about=plan["topic"], article=part["article"])
+            Path(args.result_file).write_text(
+                json.dumps({"scenes": visuals.timeline(workdir, part["scenes"])}), encoding="utf-8")
+            return 0
         clips = visuals.fetch_clips(part["shots"], part["scenes"], config, workdir,
-                                    about=plan["topic"], article=plan.get("wiki", ""))
+                                    about=plan["topic"], article=part["article"])
         archive_images.add_credits(plan, [workdir])
         (workdir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
 
@@ -263,6 +270,7 @@ def main() -> int:
         out_file = OUT_DIR / f"short_{stamp}.mp4"
         assemble.build_video(clips, part["scenes"], voice_mp3, ass_file, config, workdir, out_file,
                              music_mood=plan.get("music_mood"), words=words, hook=hook)
+        assemble.level(out_file)
         log(f"    saved: {out_file}")
 
         url = None

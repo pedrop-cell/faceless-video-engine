@@ -1,14 +1,19 @@
-"""Equipe de Revisão: hunts for mistakes in the script and in the finished video.
+"""Two teams that look for mistakes: Revisão in the script, Edição in the pictures before the
+video is built and in the finished video.
 
 A problem is {"severity": grave|medio|leve, "type", "problem", "quote", "fix"}. In a video, one
-that the Criação team can repair by itself also has "action" and "scenes" (see
+that the Vídeo team can repair by itself also has "action" and "scenes" (see
 creation.repair): cena = other picture, voz = record again, volume, tudo = build again. The
 verdict is computed here from the problems, never taken from the model.
 """
 import json
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+
+from PIL import Image
 
 from src import llm, script_gen
 
@@ -68,14 +73,38 @@ Aponte só defeitos visíveis:
 Foto atual do lugar, do objeto ou do tema narrado não é defeito, mesmo numa história antiga. Não
 invente problema para parecer útil.
 
-Para cada defeito de imagem, dê em "search" uma busca em inglês, de 2 a 4 palavras, para achar uma
-imagem melhor para aquele momento: pessoa, lugar, objeto ou ação concreta.
+Para cada defeito de imagem, dê em "search" o título exato do artigo da Wikipédia em inglês sobre o que
+deveria aparecer, ou uma busca em inglês de 2 a 4 palavras: pessoa, lugar ou objeto concreto.
 
 Responda SOMENTE com JSON válido:
 {{"problems": [{{"frame": 1, "type": "imagem ou legenda", "severity": "grave, medio ou leve",
 "problem": "o defeito, em uma frase", "fix": "como corrigir, em uma frase", "search": "..."}}],
 "summary": "sua opinião em uma frase"}}
 Se estiver tudo certo, devolva a lista vazia."""
+
+PICTURES_PROMPT = """Você é o editor-chefe de um documentário profissional. O vídeo ainda não foi montado. Estas são as
+imagens escolhidas, uma por cena, em ordem. Antes de cada uma vem o número da cena, o que o narrador
+diz enquanto ela aparece e o título original da imagem.
+
+Assunto do vídeo: {title}
+
+Reprove toda imagem que um editor exigente não deixaria ir ao ar:
+- não mostra a pessoa, o objeto, o lugar ou o fato de que o narrador fala (grave);
+- genérica: serviria em cem outros vídeos (grave);
+- época, país ou pessoa errada; objeto parecido, mas que não é o citado (grave);
+- borrada, com marca d'água, página de texto, gráfico, mapa ilegível, vitrine com reflexo, gente
+  posando na frente do assunto (medio);
+- quase igual à cena anterior, quando a fala já mudou de assunto (medio).
+Foto atual do lugar, da peça no museu ou da escavação é boa, mesmo numa história antiga. Se a imagem
+mostra bem o que é dito, não aponte nada.
+
+Para cada reprovada, dê em "search" o título exato do artigo da Wikipédia em inglês sobre o que deveria
+aparecer, ou uma busca em inglês de 2 a 4 palavras.
+
+Responda SOMENTE com JSON válido:
+{{"problems": [{{"frame": 1, "severity": "grave ou medio", "problem": "o defeito, em uma frase",
+"search": "..."}}], "summary": "sua opinião em uma frase"}}
+Se todas estiverem boas, devolva a lista vazia."""
 
 FRAMES_PER_CALL = 40
 
@@ -249,6 +278,38 @@ def check_video_file(path: Path, kind: str, scenes: list) -> tuple[list, dict]:
     return out, info
 
 
+def check_pictures(video: dict, config: dict) -> dict:
+    """Edição looks at the picture of every scene while changing one still costs seconds."""
+    scenes = video["data"].get("scenes") or []
+    empty = [i for i, s in enumerate(scenes) if s["kind"] == "vazia"]
+    problems = [problem("grave", "imagem", f"{len(empty)} de {len(scenes)} cenas ficaram sem imagem.",
+                        **_repair("cena", empty))] if empty else []
+    notes, with_image = [], [i for i, s in enumerate(scenes) if s.get("image")]
+    folder = Path(tempfile.mkdtemp())
+    try:
+        for first in range(0, len(with_image), FRAMES_PER_CALL):
+            images = []
+            for i in with_image[first:first + FRAMES_PER_CALL]:
+                small = folder / f"{i}.jpg"
+                with Image.open(scenes[i]["image"]) as im:
+                    im = im.convert("RGB")
+                    im.thumbnail((512, 512))
+                    im.save(small, quality=82)
+                images.append((f"Cena {i + 1}. Narração: {scenes[i]['text']} Imagem: {scenes[i]['title'][:100]}", small))
+            answer = llm.generate_json(PICTURES_PROMPT.format(title=video["data"]["plan"]["title"]), config, images=images)
+            for raw in answer.get("problems") or []:
+                cleaned = _clean({"problems": [raw]}, "imagem")
+                number = re.search(r"\d+", str(raw.get("frame"))) if cleaned else None
+                if number and int(number.group()) - 1 in with_image:
+                    problems.append({**cleaned[0], "type": "imagem", "action": "cena", "scenes": [int(number.group()) - 1],
+                                     "search": str(raw.get("search") or "")[:80]})
+    except Exception as e:
+        notes.append(f"A conferência das imagens antes da montagem não respondeu ({str(e)[:80]}).")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return report(problems, notes=notes, scenes=len(scenes))
+
+
 def _look(path: Path, video: dict, scenes: list, duration: float, config: dict) -> tuple[list, str]:
     """A vision model watches one frame of every scene. Returns (problems, summary)."""
     if scenes:
@@ -296,9 +357,7 @@ def review_video(video: dict, config: dict) -> dict:
                                 f"{_clock(writer.wanted_seconds(video['kind'], config))}.",
                                 "Peça mudanças, ou refaça do zero."))
     if data.get("reserve_voice"):
-        problems.append(problem(
-            "leve", "audio", "Narrado com a voz reserva do Google, porque a da Microsoft não respondeu. "
-            "O tempo das legendas é aproximado.", "Se preferir a voz de sempre, refaça o vídeo mais tarde."))
+        notes.append("Narrado com a voz reserva do Google, porque a da Microsoft não respondeu.")
     if info.get("duration", 0) >= 10:
         try:
             seen, summary = _look(path, video, scenes, info["duration"], config)

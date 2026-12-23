@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import requests
 
-HEADERS = {"User-Agent": "FacelessVideoEngine/1.0 (open-source video tool; python-requests)"}
+from src.archive_images import HEADERS, get_json
 TRENDS_NS = {"ht": "https://trends.google.com/trending/rss"}
 
 # Used when config.json has no "research" block.
@@ -180,10 +180,10 @@ def wikipedia_extracts(query: str, limit: int = 3) -> list:
     for lang in ("pt", "en"):
         api = f"https://{lang}.wikipedia.org/w/api.php"
         try:
-            data = _get(api, action="query", format="json", generator="search", gsrsearch=query,
-                        gsrlimit=limit, prop="extracts|info", inprop="url", explaintext=1,
-                        exlimit="max", exintro=1).json()
-        except requests.RequestException:
+            data = get_json("Wikipedia", api, dict(
+                action="query", format="json", generator="search", gsrsearch=query, gsrlimit=limit,
+                prop="extracts|info", inprop="url", explaintext=1, exlimit="max", exintro=1))
+        except (requests.RequestException, RuntimeError):
             continue  # one language failing must not lose the other
         pages = sorted(((data.get("query") or {}).get("pages") or {}).values(),
                        key=lambda p: p.get("index", 99))
@@ -207,7 +207,7 @@ def wikipedia_article(title: str, lang: str, size: int) -> dict | None:
     ask = dict(action="query", format="json", prop="extracts|info|langlinks|pageprops", inprop="url",
                explaintext=1, exlimit=1, lllang="en", ppprop="disambiguation", redirects=1)
     for which in ({"titles": title}, {"generator": "search", "gsrsearch": title, "gsrlimit": 1}):
-        pages = ((_get(api, **ask, **which).json().get("query") or {}).get("pages") or {}).values()
+        pages = ((get_json("Wikipedia", api, {**ask, **which}).get("query") or {}).get("pages") or {}).values()
         for page in pages:
             text = _body(page.get("extract") or "").strip()
             if len(text) < 300 or "disambiguation" in (page.get("pageprops") or {}):

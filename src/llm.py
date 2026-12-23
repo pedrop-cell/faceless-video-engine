@@ -62,8 +62,11 @@ def _text(candidate: dict) -> str:
     return text
 
 
-def _gemini(prompt: str, model: str, api_key: str, images: list | None = None) -> str:
+def _gemini(prompt: str, model: str, api_key: str, images: list | None = None, audio: Path | None = None) -> str:
     parts = [{"text": prompt}]
+    if audio:
+        parts.append({"inline_data": {"mime_type": "audio/mp3",
+                                      "data": base64.b64encode(audio.read_bytes()).decode("ascii")}})
     for image in images or []:
         if isinstance(image, tuple):  # (label, path): the label comes right before its picture
             parts.append({"text": image[0]})
@@ -189,12 +192,13 @@ def chain(config: dict, best: bool, images: bool) -> list:
 
 
 def generate(prompt: str, config: dict, best: bool = False, strict: bool = False,
-             images: list | None = None) -> str:
+             images: list | None = None, audio: Path | None = None) -> str:
     """Return raw LLM text for a prompt, moving down the list of models as they refuse.
 
     best: start with the models that write well. strict: and accept no other, raising
     DailyLimit when they are used up, because a weak script is worse than a later one.
-    images: JPEG paths, or (label, path) pairs, the model should look at (Gemini only)."""
+    images: JPEG paths, or (label, path) pairs, the model should look at. audio: an MP3 file it should
+    listen to. Both need Gemini."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     errors, daily = [], []
     for model in chain(config, best, bool(images)) if api_key else []:
@@ -208,7 +212,7 @@ def generate(prompt: str, config: dict, best: bool = False, strict: bool = False
             continue
         for attempt in range(3):
             try:
-                return _gemini(prompt, model, api_key, images)
+                return _gemini(prompt, model, api_key, images, audio)
             except PermanentLLMError as e:
                 errors.append(f"{model}: {e}")
                 if "HTTP 404" in str(e):  # this key does not have the model
@@ -231,7 +235,7 @@ def generate(prompt: str, config: dict, best: bool = False, strict: bool = False
                 time.sleep(8)
     if strict and daily:
         raise DailyLimit(min(daily))
-    if images or strict and api_key:  # the keyless fallback cannot see, and writes badly
+    if images or audio or strict and api_key:  # the keyless fallback cannot see or hear, and writes badly
         raise RuntimeError("No suitable model available:\n" + "\n".join(errors))
     for attempt in range(2):
         try:
@@ -243,11 +247,11 @@ def generate(prompt: str, config: dict, best: bool = False, strict: bool = False
 
 
 def generate_json(prompt: str, config: dict, best: bool = False, strict: bool = False,
-                  images: list | None = None) -> dict:
+                  images: list | None = None, audio: Path | None = None) -> dict:
     """Ask for JSON and parse it robustly (strips markdown fences, finds outer braces)."""
     last_err = None
     for _ in range(3):
-        text = generate(prompt, config, best=best, strict=strict, images=images)
+        text = generate(prompt, config, best=best, strict=strict, images=images, audio=audio)
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.MULTILINE)
         match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
         if match:
